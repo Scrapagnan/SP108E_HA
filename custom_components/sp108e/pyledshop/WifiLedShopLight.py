@@ -1,9 +1,10 @@
 import socket
 import logging
 import asyncio
+import threading
 from time import sleep, monotonic
-from .effects import MONO_EFFECTS, PRESET_EFFECTS
-from .constants import Command, CommandFlag
+from .effects import ALL_EFFECTS, DEMO_EFFECT
+from .constants import Command, CommandFlag, MAX_LEDS_PER_SEGMENT, MAX_SEGMENTS, MAX_TOTAL_LEDS
 from .utils import clamp
 from .WifiLedShopLightState import WifiLedShopLightState
 
@@ -19,6 +20,7 @@ from homeassistant.components.light import (
     LightEntityFeature,
     LightEntity,
 )
+from homeassistant.exceptions import ServiceValidationError
 import homeassistant.util.color as color_util
 
 _LOGGER = logging.getLogger(__name__)
@@ -43,7 +45,12 @@ class WifiLedShopLight(LightEntity):
         self._hass = None  # Will be set by async_added_to_hass
         self._update_lock = asyncio.Lock()
         self._brightness_task = None  # For debouncing brightness changes
-        self._command_lock = asyncio.Lock()  # Prevent concurrent commands
+        # Serializes command sequences (turn_on/off, config entities, debounced
+        # brightness) so their commands never interleave
+        self._command_lock = asyncio.Lock()
+        # One socket at a time: also covers SYNC polling, which runs outside
+        # _command_lock (turn_on itself syncs while holding it)
+        self._socket_lock = threading.Lock()
         self._desired_brightness = None  # Source of truth for brightness
         self._desired_state = None  # Source of truth for on/off state
         self._desired_color = None  # Source of truth for color
@@ -115,19 +122,21 @@ class WifiLedShopLight(LightEntity):
         self._state.speed = speed
 
     def set_effect(self, effect, brightness=None):
-        both = {**MONO_EFFECTS, **PRESET_EFFECTS}
-        if effect not in both:
+        if effect not in ALL_EFFECTS:
             _LOGGER.warning("Unknown effect: %s", effect)
             return
-        preset = both[effect]
-        # Don't clamp preset values - they can be 0-212
-        # MonoEffect values are 205-212, PRESET_EFFECTS are 0-195
-        coming_from_solid = self._state.mode == both["Solid (custom color)"]
-        self.send_command(Command.SET_PRESET, [preset])
-        if coming_from_solid and effect != "Solid (custom color)":
-            # Controller often ignores the first preset after Solid; send it again
-            sleep(0.5)
+        preset = ALL_EFFECTS[effect]
+        if effect == DEMO_EFFECT:
+            self.send_command(Command.AUTO_MODE, [])
+        else:
+            # Don't clamp preset values - they can be 0-212
+            # MonoEffect values are 205-212, PRESET_EFFECTS are 0-179
+            coming_from_solid = self._state.mode == ALL_EFFECTS["Solid (custom color)"]
             self.send_command(Command.SET_PRESET, [preset])
+            if coming_from_solid and effect != "Solid (custom color)":
+                # Controller often ignores the first preset after Solid; send it again
+                sleep(0.5)
+                self.send_command(Command.SET_PRESET, [preset])
         # Set as source of truth - this is what we want
         self._desired_effect = effect
         # Update state optimistically for immediate feedback
@@ -187,6 +196,14 @@ class WifiLedShopLight(LightEntity):
         """Turn on the light with optional parameters (async)."""
         if self._hass is None:
             return
+
+        # DEMO cycles the presets with their own colors: a color makes no sense
+        if kwargs.get(ATTR_EFFECT) == DEMO_EFFECT and (
+            "rgb_color" in kwargs or ATTR_HS_COLOR in kwargs
+        ):
+            raise ServiceValidationError(
+                f"Effect {DEMO_EFFECT} cannot be combined with a color"
+            )
 
         async with self._command_lock:
             # 1) Determine current on/off state from device/desired state
@@ -273,7 +290,12 @@ class WifiLedShopLight(LightEntity):
                 # apply the effect twice with a short delay, mimicking two user
                 # presses in the mobile app. For all other cases we apply it
                 # once as usual.
-                if (not is_on) and (explicit_effect is not None) and (not has_rgb):
+                # Not for DEMO: one 0x06 is enough (tested); a second is untested
+                if (
+                    (not is_on)
+                    and (explicit_effect not in (None, DEMO_EFFECT))
+                    and (not has_rgb)
+                ):
                     for _ in range(2):
                         await self._hass.async_add_executor_job(
                             self.set_effect, effect_to_apply, effect_brightness
@@ -331,7 +353,10 @@ class WifiLedShopLight(LightEntity):
                     async def set_brightness_debounced():
                         try:
                             await asyncio.sleep(0.2)  # 200ms debounce
-                            await self._hass.async_add_executor_job(self.set_brightness, brightness_value)
+                            async with self._command_lock:
+                                await self._hass.async_add_executor_job(
+                                    self.set_brightness, brightness_value
+                                )
                             # Update UI after debounced command
                             self.async_write_ha_state()
                         except asyncio.CancelledError:
@@ -368,18 +393,54 @@ class WifiLedShopLight(LightEntity):
                 self._state.is_on = False
             self.async_write_ha_state()
 
+    def set_ic_type(self, ic_type):
+        self.send_command(Command.SET_IC_TYPE, [ic_type])
+        self._state.ic_type = ic_type
+
+    def set_color_order(self, color_order):
+        self.send_command(Command.SET_COLOR_ORDER, [color_order])
+        self._state.color_order = color_order
+
+    # Tested on hardware: the controller checks LEDs/segment x segments <= 2048
+    # (against the other value currently stored) and a 0 or a total above that
+    # makes it reset to defaults (60 LEDs, sometimes 10 segments). So refuse
+    # those values instead of sending them.
+    def _check_layout(self, leds_per_segment, segments):
+        if not 1 <= leds_per_segment <= MAX_LEDS_PER_SEGMENT:
+            raise ValueError(f"LEDs per segment must be 1-{MAX_LEDS_PER_SEGMENT}")
+        if not 1 <= segments <= MAX_SEGMENTS:
+            raise ValueError(f"Segments must be 1-{MAX_SEGMENTS}")
+        if leds_per_segment * segments > MAX_TOTAL_LEDS:
+            raise ValueError(
+                f"{leds_per_segment} LEDs x {segments} segments = "
+                f"{leds_per_segment * segments}, controller max is {MAX_TOTAL_LEDS} LEDs"
+            )
+
     def set_segments(self, segments):
-        self.send_command(Command.SET_SEGMENT_COUNT, [segments])
+        segments = int(segments)
+        self._check_layout(self._state.leds_per_segment or 1, segments)
+        self.send_command(Command.SET_SEGMENT_COUNT, [segments])  # one byte
+        self._state.segments = segments
 
     def set_lights_per_segment(self, lights_per_segment):
+        lights_per_segment = int(lights_per_segment)
+        self._check_layout(lights_per_segment, self._state.segments or 1)
+        # Written little-endian although SYNC reports it big-endian (tested)
         data = list(lights_per_segment.to_bytes(2, byteorder='little'))
         self.send_command(Command.SET_LIGHTS_PER_SEGMENT, data)
+        self._state.leds_per_segment = lights_per_segment
 
-    def set_calculated_segments(self, total_lights, segments):
-        self.set_segments(segments)
-        self.set_lights_per_segment(int(total_lights / segments))
+    async def async_run_command(self, func, *args):
+        """Run a blocking setter (e.g. set_speed) without interleaving with other commands."""
+        async with self._command_lock:
+            await self._hass.async_add_executor_job(func, *args)
+        self.async_write_ha_state()
 
     def send_command(self, command, data=[]):
+        with self._socket_lock:
+            return self._send_command(command, data)
+
+    def _send_command(self, command, data):
         result = None
         min_data_len = 3
         padded_data = data + [0] * (min_data_len - len(data))
@@ -477,9 +538,8 @@ class WifiLedShopLight(LightEntity):
                     
                     if self._desired_effect is not None:
                         # Update mode from desired effect
-                        both = {**MONO_EFFECTS, **PRESET_EFFECTS}
-                        if self._desired_effect in both:
-                            self._state.mode = both[self._desired_effect]
+                        if self._desired_effect in ALL_EFFECTS:
+                            self._state.mode = ALL_EFFECTS[self._desired_effect]
             except Exception as e:
                 _LOGGER.warning("Failed to update state: %s", e)
 
@@ -518,17 +578,32 @@ class WifiLedShopLight(LightEntity):
     
     @property
     def effect_list(self):
-        return list({**MONO_EFFECTS, **PRESET_EFFECTS})
+        return list(ALL_EFFECTS)
 
     @property
     def effect(self):
-        both = {**MONO_EFFECTS, **PRESET_EFFECTS}
-        return next((k for k, v in both.items() if v == self._state.mode), None)
+        return next((k for k, v in ALL_EFFECTS.items() if v == self._state.mode), None)
 
     @property
     def effect_speed(self):
         """Return the current effect speed (used by the Effect Speed number entity)."""
         return self._state.speed
+
+    @property
+    def ic_type(self):
+        return self._state.ic_type
+
+    @property
+    def color_order(self):
+        return self._state.color_order
+
+    @property
+    def leds_per_segment(self):
+        return self._state.leds_per_segment
+
+    @property
+    def segments(self):
+        return self._state.segments
 
     @property
     def device_info(self):
@@ -542,8 +617,7 @@ class WifiLedShopLight(LightEntity):
     @property
     def extra_state_attributes(self):
         r, g, b = self._state.color
-        both = {**MONO_EFFECTS, **PRESET_EFFECTS}
-        current_effect = next((k for k, v in both.items() if v == self._state.mode), None)
+        current_effect = self.effect
         return {
             "brightness": self._state.brightness,
             "effect": current_effect,

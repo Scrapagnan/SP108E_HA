@@ -69,11 +69,11 @@ class EffectSpeedEntity(NumberEntity):
         """Set the entity category (optional)."""
         return EntityCategory.CONFIG
 
-    def set_native_value(self, value):
+    async def async_set_native_value(self, value):
         """Set the speed of the light effect."""
-        self._light.set_speed(int(value))  # Ensure the value is an integer
+        await self._light.async_run_command(self._light.set_speed, int(value))
         self._state = int(value)
-        self.schedule_update_ha_state()
+        self.async_write_ha_state()
 
     @property
     def should_poll(self):

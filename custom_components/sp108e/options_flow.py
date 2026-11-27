@@ -1,9 +1,9 @@
 import voluptuous as vol
 from homeassistant.config_entries import OptionsFlowWithReload
 
-from .pyledshop.effects import MONO_EFFECTS, PRESET_EFFECTS
+from .pyledshop import effects
 
-ALL_EFFECTS = list({**MONO_EFFECTS, **PRESET_EFFECTS}.keys())
+ALL_EFFECTS = list(effects.ALL_EFFECTS)
 DEFAULT_EFFECT = "Solid (custom color)"
 
 

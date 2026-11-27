@@ -1,5 +1,9 @@
 from .constants import (MonoEffect, CustomEffect)
 
+# Auto mode: set with Command.AUTO_MODE (not SET_PRESET); SYNC then reports mode 0xFC
+DEMO_EFFECT = 'DEMO'
+DEMO_MODE = 0xFC
+
 MONO_EFFECTS = {
   'Solid (custom color)': MonoEffect.SOLID,
   'Breathing (custom color)': MonoEffect.BREATHING,
@@ -208,3 +212,5 @@ CUSTOM_EFFECTS = {
   'Custom Effect 11': CustomEffect.CUSTOM_11,
   'Custom Effect 12': CustomEffect.CUSTOM_12,
 }
+
+ALL_EFFECTS = {DEMO_EFFECT: DEMO_MODE, **MONO_EFFECTS, **PRESET_EFFECTS}

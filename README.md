@@ -4,8 +4,11 @@
 * Brightness
 * Color changing (RGB + HS)
 * UI color state
-* Effects (mono-color + 100+ presets)
+* Effects (mono-color + 180 presets, plus `DEMO`: controller cycles through the presets by itself)
 * Effect Speed (number entity)
+* Strip setup: IC Type, Color Order, LEDs per Segment and Segments (under the device's Configuration section).
+  The controller supports at most 2048 LEDs in total (LEDs per segment × segments); larger values are refused
+  because the controller would reset its layout to defaults.
 * Auto change to solid color when color is selected
 * Default effect and speed configurable via the UI
 * Multiple controllers supported (one per IP)
@@ -31,6 +34,15 @@ Default effect and speed can be changed later via
 ### Update
 
 New GitHub releases show up as an update entity in Home Assistant. Install it, then restart.
+
+### Tests
+
+```
+pip install pytest
+pytest tests
+```
+
+Home Assistant is not needed: `tests/conftest.py` stubs the parts the integration imports and fakes the controller.
 
 ### Credits
 

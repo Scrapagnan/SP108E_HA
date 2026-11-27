@@ -8,6 +8,10 @@ class WifiLedShopLightState:
     self.white = 255
     self.mode = MonoEffect.SOLID
     self.speed = 255
+    self.ic_type = None
+    self.color_order = None
+    self.leds_per_segment = None
+    self.segments = None
 
   def __repr__(self):
     return f"""
@@ -29,3 +33,9 @@ class WifiLedShopLightState:
     self.speed = sync_data[StatePosition.SPEED]
     self.brightness = sync_data[StatePosition.BRIGHTNESS]
     self.white = sync_data[StatePosition.WHITE]
+    self.color_order = sync_data[StatePosition.COLOR_ORDER]
+    self.ic_type = sync_data[StatePosition.IC_TYPE]
+    p = StatePosition.LEDS_PER_SEGMENT
+    self.leds_per_segment = int.from_bytes(sync_data[p:p + 2], 'big')
+    p = StatePosition.SEGMENTS
+    self.segments = int.from_bytes(sync_data[p:p + 2], 'big')

@@ -26,6 +26,9 @@ class Command(IntEnum):
   SET_CUSTOM = 0x02
   SET_LIGHTS_PER_SEGMENT = 0x2D
   SET_SEGMENT_COUNT = 0x2E
+  SET_IC_TYPE = 0x1C
+  SET_COLOR_ORDER = 0x3C
+  AUTO_MODE = 0x06  # cycles through the preset effects by itself
   SYNC = 0x10
   GET_ID = 0x77
 
@@ -43,6 +46,10 @@ class StatePosition(IntEnum):
   SPEED = 3
   BRIGHTNESS = 4
   WHITE = 15
+  COLOR_ORDER = 5
+  IC_TYPE = 13
+  LEDS_PER_SEGMENT = 6  # 2 bytes, big-endian (but written little-endian)
+  SEGMENTS = 8  # 2 bytes, big-endian (but written as 1 byte)
 
 class MonoEffect(IntEnum):
   """
@@ -77,3 +84,24 @@ class CustomEffect(IntEnum):
   CUSTOM_10 = 10
   CUSTOM_11 = 11
   CUSTOM_12 = 12
+
+# Values for Command.SET_IC_TYPE / StatePosition.IC_TYPE
+IC_TYPES = {
+  'SM16703': 0x00, 'TM1804': 0x01, 'UCS1903': 0x02, 'WS2811': 0x03,
+  # Same protocol as WS2811: the controller stores (and reports) them all as 0x03
+  'WS2812B': 0x03, 'WS2813': 0x03, 'WS2815': 0x03,
+  'WS2801': 0x04, 'SK6812': 0x05, 'LPD6803': 0x06, 'LPD8806': 0x07,
+  'APA102': 0x08, 'APA105': 0x09, 'DMX512': 0x0A, 'TM1914': 0x0B,
+  'TM1913': 0x0C, 'P9813': 0x0D, 'INK1003': 0x0E, 'P943S': 0x0F,
+  'P9411': 0x10, 'P9413': 0x11, 'TX1812': 0x12, 'TX1813': 0x13,
+  'GS8206': 0x14, 'GS8208': 0x15, 'SK9822': 0x16, 'TM1814': 0x17,
+  'SK6812_RGBW': 0x18, 'P9414': 0x19, 'P9412': 0x1A,
+}
+
+# Values for Command.SET_COLOR_ORDER / StatePosition.COLOR_ORDER
+COLOR_ORDERS = {'RGB': 0x00, 'RBG': 0x01, 'GRB': 0x02, 'GBR': 0x03, 'BRG': 0x04, 'BGR': 0x05}
+
+# Limits for SET_LIGHTS_PER_SEGMENT / SET_SEGMENT_COUNT
+MAX_TOTAL_LEDS = 2048  # LEDs/segment x segments, checked by the controller (tested)
+MAX_LEDS_PER_SEGMENT = MAX_TOTAL_LEDS
+MAX_SEGMENTS = 255  # single byte
