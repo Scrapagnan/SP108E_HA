@@ -15,7 +15,7 @@
 Via the Home Assistant Marketplace (or HACS): **Settings → Marketplace → Add from link** →
 `Scrapagnan/SP108E_HA` → **Install**, then set up the controller in the flow that opens.
 
-Manual: copy `custom_components/SP108E/` into `<config_dir>/custom_components/`, restart Home Assistant, then
+Manual: copy `custom_components/sp108e/` into `<config_dir>/custom_components/`, restart Home Assistant, then
 **Settings → Devices & Services → + Add Integration** → search **SP108E**.
 
 ### Configuration
