@@ -5,6 +5,8 @@
 * Color changing (RGB + HS)
 * UI color state
 * Effects (mono-color + 180 presets, plus `DEMO`: controller cycles through the presets by itself)
+* White channel for RGBW chips (IC Type `SK6812_RGBW` or `TM1814`): the light switches to an RGBW color picker
+* Custom effects 1–12 (the ones recorded with the phone app)
 * Effect Speed (number entity)
 * Strip setup: IC Type, Color Order, LEDs per Segment and Segments (under the device's Configuration section).
   The controller supports at most 2048 LEDs in total (LEDs per segment × segments); larger values are refused

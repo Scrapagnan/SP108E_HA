@@ -3,8 +3,10 @@ import logging
 import asyncio
 import threading
 from time import sleep, monotonic
-from .effects import ALL_EFFECTS, DEMO_EFFECT
-from .constants import Command, CommandFlag, MAX_LEDS_PER_SEGMENT, MAX_SEGMENTS, MAX_TOTAL_LEDS
+from .effects import ALL_EFFECTS, CUSTOM_EFFECTS, CUSTOM_MODE, DEMO_EFFECT, EFFECT_NAMES
+from .constants import (
+    Command, CommandFlag, MAX_LEDS_PER_SEGMENT, MAX_SEGMENTS, MAX_TOTAL_LEDS, RGBW_IC_TYPES,
+)
 from .utils import clamp
 from .WifiLedShopLightState import WifiLedShopLightState
 
@@ -14,6 +16,7 @@ from homeassistant.components.light import (
     ATTR_BRIGHTNESS_STEP,
     ATTR_BRIGHTNESS_STEP_PCT,
     ATTR_HS_COLOR,
+    ATTR_RGBW_COLOR,
     ATTR_WHITE,
     ATTR_EFFECT,
     ColorMode,
@@ -57,9 +60,9 @@ class WifiLedShopLight(LightEntity):
         self._desired_effect = None  # Source of truth for effect
         self._desired_until = 0.0  # monotonic() deadline for the desired_* overrides
 
+        self._custom_effect = None  # last custom effect set: SYNC can't tell them apart
+
         self._attr_name = name
-        self._attr_supported_color_modes = {ColorMode.RGB}
-        self._attr_color_mode = ColorMode.RGB
         self._attr_supported_features = LightEntityFeature.EFFECT
 
         # No fallback ID: an IP-based ID would change the entity's unique_id
@@ -113,7 +116,7 @@ class WifiLedShopLight(LightEntity):
     def set_white(self, white=0):
         white = clamp(white)
         self.send_command(Command.SET_WHITE, [white])
-        # Don't update state optimistically - let sync handle it
+        self._state.white = white
 
     def set_speed(self, speed=0):
         speed = clamp(speed)
@@ -122,6 +125,12 @@ class WifiLedShopLight(LightEntity):
         self._state.speed = speed
 
     def set_effect(self, effect, brightness=None):
+        if effect in CUSTOM_EFFECTS:
+            self.set_custom(CUSTOM_EFFECTS[effect])
+            self._custom_effect = self._desired_effect = effect
+            if brightness is not None:
+                self.set_brightness(brightness)
+            return
         if effect not in ALL_EFFECTS:
             _LOGGER.warning("Unknown effect: %s", effect)
             return
@@ -139,6 +148,7 @@ class WifiLedShopLight(LightEntity):
                 self.send_command(Command.SET_PRESET, [preset])
         # Set as source of truth - this is what we want
         self._desired_effect = effect
+        self._custom_effect = None
         # Update state optimistically for immediate feedback
         self._state.mode = preset
         # If brightness is provided with effect, set it too
@@ -147,8 +157,8 @@ class WifiLedShopLight(LightEntity):
 
     def set_custom(self, custom):
         custom = clamp(custom, 1, 12)
-        self._state.mode = custom
         self.send_command(Command.SET_CUSTOM, [custom])
+        self._state.mode = CUSTOM_MODE
 
     def _toggle_sync(self, desired_state=None):
         """Toggle the light state (synchronous).
@@ -199,7 +209,7 @@ class WifiLedShopLight(LightEntity):
 
         # DEMO cycles the presets with their own colors: a color makes no sense
         if kwargs.get(ATTR_EFFECT) == DEMO_EFFECT and (
-            "rgb_color" in kwargs or ATTR_HS_COLOR in kwargs
+            "rgb_color" in kwargs or ATTR_HS_COLOR in kwargs or ATTR_RGBW_COLOR in kwargs
         ):
             raise ServiceValidationError(
                 f"Effect {DEMO_EFFECT} cannot be combined with a color"
@@ -267,7 +277,9 @@ class WifiLedShopLight(LightEntity):
             # - If an explicit effect was provided, use it
             # - Else, if an RGB/HS color was provided, force Solid (custom color)
             # - Else, if we just turned the light on, use the configured default effect
-            has_rgb = "rgb_color" in other_params or ATTR_HS_COLOR in other_params
+            has_rgb = any(
+                k in other_params for k in ("rgb_color", ATTR_HS_COLOR, ATTR_RGBW_COLOR)
+            )
             explicit_effect = other_params.pop(ATTR_EFFECT, None)
 
             effect_to_apply = None
@@ -320,6 +332,11 @@ class WifiLedShopLight(LightEntity):
             for k, v in other_params.items():
                 if k == "rgb_color":
                     await self._hass.async_add_executor_job(self.set_color, *v)
+                    self.async_write_ha_state()
+                elif k == ATTR_RGBW_COLOR:
+                    *rgb, white = v
+                    await self._hass.async_add_executor_job(self.set_color, *rgb)
+                    await self._hass.async_add_executor_job(self.set_white, white)
                     self.async_write_ha_state()
                 elif k == ATTR_HS_COLOR:
                     r, g, b = color_util.color_hs_to_RGB(*v)
@@ -537,7 +554,7 @@ class WifiLedShopLight(LightEntity):
                         self._state.color = self._desired_color
                     
                     if self._desired_effect is not None:
-                        # Update mode from desired effect
+                        # Update mode from desired effect (custom ones: set_custom sets CUSTOM_MODE)
                         if self._desired_effect in ALL_EFFECTS:
                             self._state.mode = ALL_EFFECTS[self._desired_effect]
             except Exception as e:
@@ -575,14 +592,31 @@ class WifiLedShopLight(LightEntity):
     @property
     def rgb_color(self):
         return self._state.color
-    
+
+    @property
+    def rgbw_color(self):
+        return (*self._state.color, self._state.white)
+
+    @property
+    def color_mode(self):
+        # White channel only for RGBW chips; follows the IC Type select
+        return ColorMode.RGBW if self._state.ic_type in RGBW_IC_TYPES else ColorMode.RGB
+
+    @property
+    def supported_color_modes(self):
+        return {self.color_mode}
+
     @property
     def effect_list(self):
-        return list(ALL_EFFECTS)
+        return EFFECT_NAMES
 
     @property
     def effect(self):
-        return next((k for k, v in ALL_EFFECTS.items() if v == self._state.mode), None)
+        known = next((k for k, v in ALL_EFFECTS.items() if v == self._state.mode), None)
+        if known is None and self._state.mode == CUSTOM_MODE:
+            # SYNC says "a custom effect" but not which: the last one we set
+            return self._custom_effect
+        return known
 
     @property
     def effect_speed(self):

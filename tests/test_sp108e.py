@@ -216,3 +216,50 @@ def test_sockets_never_overlap(light, monkeypatch):
     for t in threads:
         t.join()
     assert not any(overlaps)
+
+
+# --- RGBW white channel ---------------------------------------------------------
+
+def test_color_mode_follows_ic_type(light):
+    assert light.supported_color_modes == {"rgb"}  # REAL_SYNC: WS2811
+    light.set_ic_type(constants.IC_TYPES["SK6812_RGBW"])
+    assert light.color_mode == "rgbw"
+    assert light.supported_color_modes == {"rgbw"}
+
+
+def test_rgbw_color_sets_color_and_white(light, controller):
+    light.set_ic_type(constants.IC_TYPES["SK6812_RGBW"])
+    controller.sent.clear()
+    run(light.async_turn_on(rgbw_color=(10, 20, 30, 40)))
+    assert (Command.SET_COLOR, [10, 20, 30]) in controller.sent
+    assert controller.sent[-1] == (Command.SET_WHITE, [40])
+    assert (Command.SET_PRESET, [constants.MonoEffect.SOLID]) in controller.sent
+    assert light.rgbw_color == (10, 20, 30, 40)
+
+
+def test_demo_with_rgbw_rejected(light, controller):
+    with pytest.raises(ServiceValidationError):
+        run(light.async_turn_on(effect="DEMO", rgbw_color=(1, 2, 3, 4)))
+    assert controller.sent == []
+
+
+# --- Custom effects 1-12 --------------------------------------------------------
+
+def test_custom_effect(light, controller):
+    assert light.effect_list[-1] == "Custom Effect 12"
+    light.set_effect("Custom Effect 3")
+    assert controller.sent == [(Command.SET_CUSTOM, [3])]
+    assert light.effect == "Custom Effect 3"
+    light._state.mode = 0xFA  # unknown mode (REAL_SYNC): not a custom effect
+    assert light.effect is None
+    light._state.mode = 0xDB  # what SYNC reports for any custom effect (tested)
+    assert light.effect == "Custom Effect 3"
+    light.set_effect("Rainbow")
+    assert light.effect == "Rainbow"
+    light._state.mode = 0xDB
+    assert light.effect is None  # custom forgotten once another effect was set
+
+
+def test_custom_mode_not_mistaken_for_preset(light):
+    light.set_effect("Custom Effect 1")
+    assert light.effect == "Custom Effect 1"  # not preset 1 ('Colors changing meteors')

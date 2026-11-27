@@ -3,7 +3,7 @@ from homeassistant.config_entries import OptionsFlowWithReload
 
 from .pyledshop import effects
 
-ALL_EFFECTS = list(effects.ALL_EFFECTS)
+ALL_EFFECTS = effects.EFFECT_NAMES
 DEFAULT_EFFECT = "Solid (custom color)"
 
 

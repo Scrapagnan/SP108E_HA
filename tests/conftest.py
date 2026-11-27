@@ -56,8 +56,9 @@ _module(
     "homeassistant.components.light",
     **{a: a[5:].lower() for a in [  # same values as HA: ATTR_HS_COLOR = "hs_color"
         "ATTR_BRIGHTNESS", "ATTR_BRIGHTNESS_PCT", "ATTR_BRIGHTNESS_STEP",
-        "ATTR_BRIGHTNESS_STEP_PCT", "ATTR_HS_COLOR", "ATTR_WHITE", "ATTR_EFFECT"]},
-    ColorMode=types.SimpleNamespace(RGB="rgb"),
+        "ATTR_BRIGHTNESS_STEP_PCT", "ATTR_HS_COLOR", "ATTR_RGBW_COLOR", "ATTR_WHITE",
+        "ATTR_EFFECT"]},
+    ColorMode=types.SimpleNamespace(RGB="rgb", RGBW="rgbw"),
     LightEntityFeature=types.SimpleNamespace(EFFECT=4),
     LightEntity=_Entity,
 )

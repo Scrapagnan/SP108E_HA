@@ -98,6 +98,9 @@ IC_TYPES = {
   'SK6812_RGBW': 0x18, 'P9414': 0x19, 'P9412': 0x1A,
 }
 
+# Chips with a white channel: the light gets an RGBW color mode (white = Command.SET_WHITE)
+RGBW_IC_TYPES = {IC_TYPES['TM1814'], IC_TYPES['SK6812_RGBW']}
+
 # Values for Command.SET_COLOR_ORDER / StatePosition.COLOR_ORDER
 COLOR_ORDERS = {'RGB': 0x00, 'RBG': 0x01, 'GRB': 0x02, 'GBR': 0x03, 'BRG': 0x04, 'BGR': 0x05}
 

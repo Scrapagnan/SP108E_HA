@@ -3,6 +3,8 @@ from .constants import (MonoEffect, CustomEffect)
 # Auto mode: set with Command.AUTO_MODE (not SET_PRESET); SYNC then reports mode 0xFC
 DEMO_EFFECT = 'DEMO'
 DEMO_MODE = 0xFC
+# Mode SYNC reports for every custom effect (tested: Custom Effect 1 -> 0xDB)
+CUSTOM_MODE = 0xDB
 
 MONO_EFFECTS = {
   'Solid (custom color)': MonoEffect.SOLID,
@@ -213,4 +215,8 @@ CUSTOM_EFFECTS = {
   'Custom Effect 12': CustomEffect.CUSTOM_12,
 }
 
+# Effects by the mode byte SYNC reports
 ALL_EFFECTS = {DEMO_EFFECT: DEMO_MODE, **MONO_EFFECTS, **PRESET_EFFECTS}
+# Effects offered in HA: custom ones are set with Command.SET_CUSTOM and have
+# no known mode byte, so they are not in ALL_EFFECTS
+EFFECT_NAMES = [*ALL_EFFECTS, *CUSTOM_EFFECTS]
