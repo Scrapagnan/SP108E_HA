@@ -1,24 +1,36 @@
 {
-    "title": "SP108E",
-    "config": {
-      "abort": {
-        "already_configured": "This controller is already configured."
-      },
-      "error": {
-        "cannot_connect": "Failed to connect to the device.",
-        "invalid_auth": "Invalid authentication.",
-        "unknown": "An unexpected error occurred."
-      },
-      "step": {
-        "user": {
-          "title": "Connect to your SP108E Controller",
-          "description": "Enter the IP address and a friendly name for this controller.",
-          "data": {
-            "host": "Controller IP Address",
-            "name": "Name"
-          }
+  "title": "SP108E",
+  "config": {
+    "abort": {
+      "already_configured": "This controller is already configured."
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the device.",
+      "invalid_auth": "Invalid authentication.",
+      "unknown": "An unexpected error occurred."
+    },
+    "step": {
+      "user": {
+        "title": "Connect to your SP108E Controller",
+        "description": "Enter the IP address and a friendly name for this controller.",
+        "data": {
+          "host": "Controller IP Address",
+          "name": "Name",
+          "effect": "Default effect",
+          "speed": "Default effect speed"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "SP108E options",
+        "data": {
+          "effect": "Default effect",
+          "speed": "Default effect speed"
         }
       }
     }
   }
-  
+}

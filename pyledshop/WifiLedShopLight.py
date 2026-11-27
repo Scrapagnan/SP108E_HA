@@ -1,7 +1,7 @@
 import socket
 import logging
 import asyncio
-from time import sleep
+from time import sleep, monotonic
 from .effects import MONO_EFFECTS, PRESET_EFFECTS
 from .constants import Command, CommandFlag
 from .utils import clamp
@@ -23,6 +23,11 @@ import homeassistant.util.color as color_util
 
 _LOGGER = logging.getLogger(__name__)
 
+# How long (s) after a command our desired values override what SYNC reports.
+# After that the device is the source of truth again, so changes made from the
+# app/remote show up in HA. Raise it if the controller reports stale state longer.
+DESIRED_HOLD_SECONDS = 10
+
 
 class WifiLedShopLight(LightEntity):
     """A Wifi LED Shop Light."""
@@ -35,7 +40,6 @@ class WifiLedShopLight(LightEntity):
         self._timeout = timeout
         self._retries = retries
         self._state = WifiLedShopLightState()
-        self._sock = None
         self._hass = None  # Will be set by async_added_to_hass
         self._update_lock = asyncio.Lock()
         self._brightness_task = None  # For debouncing brightness changes
@@ -44,30 +48,22 @@ class WifiLedShopLight(LightEntity):
         self._desired_state = None  # Source of truth for on/off state
         self._desired_color = None  # Source of truth for color
         self._desired_effect = None  # Source of truth for effect
+        self._desired_until = 0.0  # monotonic() deadline for the desired_* overrides
 
         self._attr_name = name
         self._attr_supported_color_modes = {ColorMode.RGB}
         self._attr_color_mode = ColorMode.RGB
         self._attr_supported_features = LightEntityFeature.EFFECT
 
-        # Try to get unique_id, but fall back to IP-based ID if connection fails
-        try:
-            id_response = self.send_command(Command.GET_ID, [])
-            if id_response:
-                self._attr_unique_id = id_response.decode("utf-8")
-            else:
-                self._attr_unique_id = f"sp108e_{ip}_{port}"
-        except Exception:
-            # If we can't get the ID, use a fallback based on IP and port
-            self._attr_unique_id = f"sp108e_{ip}_{port}"
+        # No fallback ID: an IP-based ID would change the entity's unique_id
+        # whenever the controller is offline at startup (duplicate entities).
+        # ConnectionError here lets the caller raise ConfigEntryNotReady.
+        id_response = self.send_command(Command.GET_ID, [])
+        if not id_response:
+            raise ConnectionError(f"No ID received from {ip}:{port}")
+        self._attr_unique_id = id_response.decode("utf-8")
 
         # Don't update during init - let async_added_to_hass handle it
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, type, value, traceback):
-        self._sock.close()
 
     def set_color(self, r=0, g=0, b=0):
         r, g, b = clamp(r), clamp(g), clamp(b)
@@ -194,7 +190,7 @@ class WifiLedShopLight(LightEntity):
 
         async with self._command_lock:
             # 1) Determine current on/off state from device/desired state
-            if self._desired_state is None:
+            if self._desired_state is None or monotonic() > self._desired_until:
                 await self._sync_state()
             is_on = (
                 self._desired_state
@@ -291,6 +287,11 @@ class WifiLedShopLight(LightEntity):
                     # we start sending color/brightness updates. This mirrors the
                     # behavior of the mobile app, which spaces commands slightly.
                     await asyncio.sleep(0.1)
+                if explicit_effect is None and not has_rgb:
+                    # Default effect applied on power-on: apply the configured speed too
+                    await self._hass.async_add_executor_job(
+                        self.set_speed, self._default_speed
+                    )
                 self.async_write_ha_state()
 
             # Process non-brightness, non-effect parameters immediately
@@ -354,21 +355,18 @@ class WifiLedShopLight(LightEntity):
         
         async with self._command_lock:
             # Check current state (use desired state if available, otherwise sync)
-            if self._desired_state is None:
+            if self._desired_state is None or monotonic() > self._desired_until:
                 await self._sync_state()
             is_on = self._desired_state if self._desired_state is not None else self._state.is_on
-            
-            # Set desired state as source of truth
-            self._desired_state = False
-            
-            # Turn off if it's on - use toggle with desired state
+
+            # Turn off if it's on - _toggle_sync sets _desired_state only after
+            # the command went through, so a failed send leaves no stale state
             if is_on:
                 await self._hass.async_add_executor_job(self._toggle_sync, False)
-                self.async_write_ha_state()
             else:
-                # Already off, but update state to reflect desired state
+                self._desired_state = False
                 self._state.is_on = False
-                self.async_write_ha_state()
+            self.async_write_ha_state()
 
     def set_segments(self, segments):
         self.send_command(Command.SET_SEGMENT_COUNT, [segments])
@@ -390,34 +388,38 @@ class WifiLedShopLight(LightEntity):
         last_exception = None
         
         while attempts <= self._retries:
+            # Local socket: commands run concurrently in executor threads
+            # (light, debounced brightness, Effect Speed number, polling).
+            sock = None
             try:
-                _LOGGER.debug("Attempting to connect to %s:%s (attempt %d/%d)", 
+                _LOGGER.debug("Attempting to connect to %s:%s (attempt %d/%d)",
                              self._ip, self._port, attempts + 1, self._retries + 1)
-                self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                self._sock.settimeout(self._timeout)
-                self._sock.connect((self._ip, self._port))
-                _LOGGER.debug("Connected to %s:%s, sending command %s", 
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.settimeout(self._timeout)
+                sock.connect((self._ip, self._port))
+                _LOGGER.debug("Connected to %s:%s, sending command %s",
                              self._ip, self._port, command)
-                self._sock.sendall(bytes(raw_data))
+                sock.sendall(bytes(raw_data))
                 if command in [Command.GET_ID, Command.SYNC]:
-                    result = self._sock.recv(1024)
+                    result = sock.recv(1024)
                     _LOGGER.debug("Received %d bytes from device", len(result) if result else 0)
-                self._sock.shutdown(socket.SHUT_RDWR)
-                self._sock.close()
-                self._sock = None
+                else:
+                    # Keep our desired values over SYNC for a while after a change
+                    self._desired_until = monotonic() + DESIRED_HOLD_SECONDS
+                sock.shutdown(socket.SHUT_RDWR)
+                sock.close()
                 return result
-            except (socket.timeout, BrokenPipeError, ConnectionRefusedError, 
+            except (socket.timeout, BrokenPipeError, ConnectionRefusedError,
                     ConnectionResetError, OSError, socket.gaierror, socket.herror) as e:
                 last_exception = e
-                _LOGGER.warning("Connection attempt %d/%d failed: %s", 
+                _LOGGER.warning("Connection attempt %d/%d failed: %s",
                                attempts + 1, self._retries + 1, str(e))
-                if self._sock:
+                if sock:
                     try:
-                        self._sock.close()
-                    except:
+                        sock.close()
+                    except OSError:
                         pass
-                    self._sock = None
-                
+
                 if attempts < self._retries:
                     attempts += 1
                     sleep(0.1 * attempts)  # Exponential backoff
@@ -455,7 +457,14 @@ class WifiLedShopLight(LightEntity):
                 if response:
                     # Update state from device
                     self._state.update_from_sync(bytearray(response))
-                    
+
+                    if monotonic() > self._desired_until:
+                        # Hold expired: device is the truth again (app/remote changes)
+                        self._desired_state = None
+                        self._desired_brightness = None
+                        self._desired_color = None
+                        self._desired_effect = None
+
                     # Use desired values as source of truth (don't let sync override)
                     if self._desired_state is not None:
                         self._state.is_on = self._desired_state

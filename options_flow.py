@@ -1,28 +1,29 @@
 import voluptuous as vol
-from homeassistant import config_entries
+from homeassistant.config_entries import OptionsFlowWithReload
 
 from .pyledshop.effects import MONO_EFFECTS, PRESET_EFFECTS
 
 ALL_EFFECTS = list({**MONO_EFFECTS, **PRESET_EFFECTS}.keys())
+DEFAULT_EFFECT = "Solid (custom color)"
 
-class OptionsFlowHandler(config_entries.OptionsFlow):
-    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
-        self._config_entry = config_entry  # <-- use a private attr
+
+class OptionsFlowHandler(OptionsFlowWithReload):
+    """Reloads the entry automatically when options change."""
 
     async def async_step_init(self, user_input=None):
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            return self.async_create_entry(data=user_input)
 
-        current = {**self._config_entry.data, **self._config_entry.options}
+        current = {**self.config_entry.data, **self.config_entry.options}
+        effect = current.get("effect", DEFAULT_EFFECT)
+        if effect not in ALL_EFFECTS:  # entries created before effect validation
+            effect = DEFAULT_EFFECT
 
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Optional(
-                        "effect",
-                        default=current.get("effect", "Solid (custom color)"),
-                    ): vol.In(ALL_EFFECTS),
+                    vol.Optional("effect", default=effect): vol.In(ALL_EFFECTS),
                     vol.Optional(
                         "speed",
                         default=current.get("speed", 255),

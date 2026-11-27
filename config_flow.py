@@ -8,7 +8,7 @@ from homeassistant.data_entry_flow import FlowResult
 
 from .const import DOMAIN
 from .pyledshop import WifiLedShopLight
-from .options_flow import OptionsFlowHandler  # <-- add this (and create options_flow.py)
+from .options_flow import ALL_EFFECTS, OptionsFlowHandler
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -16,7 +16,7 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
     {
         vol.Required("host"): str,
         vol.Required("name"): str,
-        vol.Optional("effect", default="Solid (custom color)"): str,
+        vol.Optional("effect", default="Solid (custom color)"): vol.In(ALL_EFFECTS),
         vol.Optional("speed", default=255): vol.All(
             vol.Coerce(int), vol.Clamp(min=0, max=255)
         ),
@@ -63,7 +63,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(config_entry):
-        return OptionsFlowHandler(config_entry)
+        return OptionsFlowHandler()
 
     async def async_step_user(self, user_input=None) -> FlowResult:
         """Handle the initial step."""
