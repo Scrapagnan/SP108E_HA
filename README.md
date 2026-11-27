@@ -12,7 +12,10 @@
 
 ### Installation
 
-Copy or clone into `<config_dir>/custom_components/SP108E_HA2025/`, restart Home Assistant, then
+Via the Home Assistant Marketplace (or HACS): **Settings → Marketplace → Add from link** →
+`Scrapagnan/SP108E_HA` → **Install**, then set up the controller in the flow that opens.
+
+Manual: copy `custom_components/SP108E/` into `<config_dir>/custom_components/`, restart Home Assistant, then
 **Settings → Devices & Services → + Add Integration** → search **SP108E**.
 
 ### Configuration
@@ -27,7 +30,7 @@ Default effect and speed can be changed later via
 
 ### Update
 
-run git pull in `<config_dir>/custom_components/SP108E_HA2025/`.
+New GitHub releases show up as an update entity in Home Assistant. Install it, then restart.
 
 ### Credits
 
