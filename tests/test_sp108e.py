@@ -54,6 +54,26 @@ def test_recorded_patterns_sensor(light):
     assert sensor.unique_id == f"{light.unique_id}_recorded_patterns"
     light._state.update_from_sync(bytearray(REAL_SYNC[:14] + bytes([5]) + REAL_SYNC[15:]))
     assert sensor.native_value == 5  # follows each SYNC poll
+    assert sensor.available
+    light.coordinator.last_update_success = False  # SYNC poll failed
+    assert not sensor.available
+
+
+def test_sync_raises_for_coordinator_update_swallows(light, controller, monkeypatch):
+    """The coordinator needs the error (entities go unavailable); light.async_update doesn't."""
+    def offline(command, data):
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr(light_module.WifiLedShopLight, "_send_command", staticmethod(offline))
+    with pytest.raises(ConnectionError):
+        run(light.async_sync())
+    run(light.async_update())  # logged, not raised
+
+
+def test_command_notifies_all_entities(light, controller):
+    """Config entities don't poll: a command pushes the new state to all of them."""
+    run(light.async_run_command(light.set_speed, 10))
+    assert light.coordinator.notified == 1
 
 
 # --- DEMO (auto mode) ---------------------------------------------------------

@@ -24,6 +24,7 @@ from homeassistant.components.light import (
     LightEntity,
 )
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 import homeassistant.util.color as color_util
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,10 +35,12 @@ _LOGGER = logging.getLogger(__name__)
 DESIRED_HOLD_SECONDS = 10
 
 
-class WifiLedShopLight(LightEntity):
+class WifiLedShopLight(CoordinatorEntity, LightEntity):
     """A Wifi LED Shop Light."""
 
-    def __init__(self, ip, name, config, port=8189, timeout=3, retries=5):
+    def __init__(self, ip, name, config, coordinator=None, port=8189, timeout=3, retries=5):
+        # The coordinator polls SYNC for all entities of the controller
+        super().__init__(coordinator)
         self._ip = ip
         self._default_effect = config.get("effect", "Solid (custom color)")
         self._default_speed = config.get("speed", 255)
@@ -45,7 +48,7 @@ class WifiLedShopLight(LightEntity):
         self._timeout = timeout
         self._retries = retries
         self._state = WifiLedShopLightState()
-        self._hass = None  # Will be set by async_added_to_hass
+        self._hass = None  # Set at entry setup, so polling works with the light disabled
         self._update_lock = asyncio.Lock()
         self._brightness_task = None  # For debouncing brightness changes
         # Serializes command sequences (turn_on/off, config entities, debounced
@@ -451,7 +454,8 @@ class WifiLedShopLight(LightEntity):
         """Run a blocking setter (e.g. set_speed) without interleaving with other commands."""
         async with self._command_lock:
             await self._hass.async_add_executor_job(func, *args)
-        self.async_write_ha_state()
+        # Config entities don't poll: push the new state to all of them
+        self.coordinator.async_update_listeners()
 
     def send_command(self, command, data=[]):
         with self._socket_lock:
@@ -524,44 +528,49 @@ class WifiLedShopLight(LightEntity):
             self._state.update_from_sync(bytearray(response))
 
     async def async_update(self):
-        """Update state from device (async for Home Assistant)."""
+        """Update state from device, logging connection errors."""
+        try:
+            await self.async_sync()
+        except Exception as e:
+            _LOGGER.warning("Failed to update state: %s", e)
+
+    async def async_sync(self):
+        """Update state from device; raises ConnectionError (coordinator poll)."""
         if self._hass is None:
             return
         async with self._update_lock:
-            try:
-                response = await self._hass.async_add_executor_job(
-                    self.send_command, Command.SYNC, []
-                )
-                if response:
-                    # Update state from device
-                    self._state.update_from_sync(bytearray(response))
+            response = await self._hass.async_add_executor_job(
+                self.send_command, Command.SYNC, []
+            )
+            if response:
+                # Update state from device
+                self._state.update_from_sync(bytearray(response))
 
-                    if monotonic() > self._desired_until:
-                        # Hold expired: device is the truth again (app/remote changes)
-                        self._desired_state = None
-                        self._desired_brightness = None
-                        self._desired_color = None
-                        self._desired_effect = None
+                if monotonic() > self._desired_until:
+                    # Hold expired: device is the truth again (app/remote changes)
+                    self._desired_state = None
+                    self._desired_brightness = None
+                    self._desired_color = None
+                    self._desired_effect = None
 
-                    # Use desired values as source of truth (don't let sync override)
-                    if self._desired_state is not None:
-                        self._state.is_on = self._desired_state
-                    
-                    if self._desired_brightness is not None:
-                        self._state.brightness = self._desired_brightness
-                    
-                    if self._desired_color is not None:
-                        self._state.color = self._desired_color
-                    
-                    if self._desired_effect is not None:
-                        # Update mode from desired effect (custom ones: set_custom sets CUSTOM_MODE)
-                        if self._desired_effect in ALL_EFFECTS:
-                            self._state.mode = ALL_EFFECTS[self._desired_effect]
-            except Exception as e:
-                _LOGGER.warning("Failed to update state: %s", e)
+                # Use desired values as source of truth (don't let sync override)
+                if self._desired_state is not None:
+                    self._state.is_on = self._desired_state
+                
+                if self._desired_brightness is not None:
+                    self._state.brightness = self._desired_brightness
+                
+                if self._desired_color is not None:
+                    self._state.color = self._desired_color
+                
+                if self._desired_effect is not None:
+                    # Update mode from desired effect (custom ones: set_custom sets CUSTOM_MODE)
+                    if self._desired_effect in ALL_EFFECTS:
+                        self._state.mode = ALL_EFFECTS[self._desired_effect]
 
     async def async_added_to_hass(self):
         """Called when entity is added to Home Assistant."""
+        await super().async_added_to_hass()  # coordinator listener
         self._hass = self.hass
         # Do initial update
         await self.async_update()

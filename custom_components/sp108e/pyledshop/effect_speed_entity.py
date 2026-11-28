@@ -1,14 +1,16 @@
 from homeassistant.components.number import NumberEntity
 from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 import logging
 
 _LOGGER = logging.getLogger(__name__)
 
-class EffectSpeedEntity(NumberEntity):
+class EffectSpeedEntity(CoordinatorEntity, NumberEntity):
     """Representation of the effect speed entity."""
 
     def __init__(self, light):
         """Initialize the effect speed entity."""
+        super().__init__(light.coordinator)
         self._light = light
         self._name = f"{light.name} Effect Speed"
         self._unique_id = f"{light.unique_id}_effect_speed"
@@ -74,8 +76,3 @@ class EffectSpeedEntity(NumberEntity):
         await self._light.async_run_command(self._light.set_speed, int(value))
         self._state = int(value)
         self.async_write_ha_state()
-
-    @property
-    def should_poll(self):
-        """No polling needed for this entity."""
-        return True

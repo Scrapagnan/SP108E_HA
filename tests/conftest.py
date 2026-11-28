@@ -49,6 +49,28 @@ class _RestoreEntity:
         return self.last_state
 
 
+class _CoordinatorEntity(_Entity):
+    def __init__(self, coordinator, context=None):
+        self.coordinator = coordinator
+
+    @property
+    def available(self):
+        return self.coordinator.last_update_success
+
+    async def async_added_to_hass(self):
+        pass
+
+
+class FakeCoordinator:
+    last_update_success = True
+
+    def __init__(self):
+        self.notified = 0
+
+    def async_update_listeners(self):
+        self.notified += 1
+
+
 for name in ["homeassistant", "homeassistant.components", "homeassistant.helpers",
              "homeassistant.util"]:
     _module(name).__path__ = []
@@ -69,6 +91,7 @@ _module("homeassistant.components.number", NumberEntity=_Entity,
 _module("homeassistant.helpers.entity",
         EntityCategory=enum.Enum("EntityCategory", "CONFIG DIAGNOSTIC"))
 _module("homeassistant.helpers.restore_state", RestoreEntity=_RestoreEntity)
+_module("homeassistant.helpers.update_coordinator", CoordinatorEntity=_CoordinatorEntity)
 _module("homeassistant.exceptions", ServiceValidationError=_ServiceValidationError)
 _module("homeassistant.util.color",
         color_hs_to_RGB=lambda h, s: (255, 0, 0),
@@ -128,7 +151,7 @@ def controller(monkeypatch):
 @pytest.fixture
 def light(controller):
     """A light wired to the fake controller, with state read from REAL_SYNC."""
-    entity = light_module.WifiLedShopLight("192.0.2.1", "Test", {})
+    entity = light_module.WifiLedShopLight("192.0.2.1", "Test", {}, FakeCoordinator())
     entity.update()
     entity.hass = entity._hass = FakeHass()
     controller.sent.clear()
