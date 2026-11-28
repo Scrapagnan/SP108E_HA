@@ -12,6 +12,7 @@ class WifiLedShopLightState:
     self.color_order = None
     self.leds_per_segment = None
     self.segments = None
+    self.recorded_patterns = None
 
   def __repr__(self):
     return f"""
@@ -39,3 +40,4 @@ class WifiLedShopLightState:
     self.leds_per_segment = int.from_bytes(sync_data[p:p + 2], 'big')
     p = StatePosition.SEGMENTS
     self.segments = int.from_bytes(sync_data[p:p + 2], 'big')
+    self.recorded_patterns = sync_data[StatePosition.RECORDED_PATTERNS]

@@ -4,7 +4,10 @@ import socket
 
 import pytest
 
-from conftest import REAL_SYNC, constants, light_module, number_module, select_module
+from conftest import (
+    REAL_SYNC, FakeHass, constants, init_module, light_module, number_module, select_module,
+    sensor_module,
+)
 
 Command = constants.Command
 ServiceValidationError = light_module.ServiceValidationError
@@ -42,6 +45,53 @@ def test_sync_parsing(light):
     assert light.ic_type == 0x03
     assert (light.leds_per_segment, light.segments) == (174, 1)  # big-endian in SYNC
     assert light.unique_id == "\x00SP108E_TEST"
+    assert light.recorded_patterns == 3  # byte 14
+
+
+def test_recorded_patterns_sensor(light):
+    sensor = sensor_module.Sp108eRecordedPatternsSensor(light)
+    assert sensor.native_value == 3
+    assert sensor._attr_entity_category == sensor_module.EntityCategory.DIAGNOSTIC
+    assert sensor.unique_id == f"{light.unique_id}_recorded_patterns"
+    light._state.update_from_sync(bytearray(REAL_SYNC[:14] + bytes([5]) + REAL_SYNC[15:]))
+    assert sensor.native_value == 5  # follows each SYNC poll
+    assert sensor.available
+    light.coordinator.last_update_success = False  # SYNC poll failed
+    assert not sensor.available
+
+
+def test_sync_raises_for_coordinator_update_swallows(light, controller, monkeypatch):
+    """The coordinator needs the error (entities go unavailable); light.async_update doesn't."""
+    def offline(command, data):
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr(light_module.WifiLedShopLight, "_send_command", staticmethod(offline))
+    with pytest.raises(ConnectionError):
+        run(light.async_sync())
+    run(light.async_update())  # logged, not raised
+
+
+def test_entry_setup_polls_through_coordinator(controller, monkeypatch):
+    """Setup: first refresh reads SYNC (light not added yet); failures -> UpdateFailed."""
+    hass = FakeHass()
+    hass.config_entries = type("CE", (), {"async_forward_entry_setups": staticmethod(
+        lambda entry, platforms: asyncio.sleep(0))})()
+    entry = type("Entry", (), {"data": {"host": "192.0.2.1", "name": "Test"}, "options": {}})()
+    assert run(init_module.async_setup_entry(hass, entry))
+    light = entry.runtime_data
+    assert light.recorded_patterns == 3  # read by the coordinator's first refresh
+
+    for reply in (lambda c, d: (_ for _ in ()).throw(ConnectionError("offline")),
+                  lambda c, d: b""):  # connected but empty answer
+        monkeypatch.setattr(light_module.WifiLedShopLight, "_send_command", staticmethod(reply))
+        with pytest.raises(init_module.UpdateFailed):
+            run(light.coordinator.update_method())
+
+
+def test_command_notifies_all_entities(light, controller):
+    """Config entities don't poll: a command pushes the new state to all of them."""
+    run(light.async_run_command(light.set_speed, 10))
+    assert light.coordinator.notified == 1
 
 
 # --- DEMO (auto mode) ---------------------------------------------------------

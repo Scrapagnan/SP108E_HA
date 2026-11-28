@@ -2,6 +2,7 @@
 from homeassistant.components.select import SelectEntity
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .pyledshop.constants import COLOR_ORDERS, IC_TYPES
 
@@ -18,12 +19,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
     )
 
 
-class Sp108eSelect(SelectEntity, RestoreEntity):
+class Sp108eSelect(CoordinatorEntity, SelectEntity, RestoreEntity):
     """Config select backed by one byte of the controller's SYNC state."""
 
     _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, light, label, attr, values, setter):
+        super().__init__(light.coordinator)
         self._light = light
         self._attr = attr
         self._values = values
@@ -35,6 +37,7 @@ class Sp108eSelect(SelectEntity, RestoreEntity):
         self._attr_device_info = light.device_info
 
     async def async_added_to_hass(self):
+        await super().async_added_to_hass()  # coordinator listener
         last = await self.async_get_last_state()
         if last and last.state in self._values:
             self._chosen = last.state

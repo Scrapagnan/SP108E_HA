@@ -1,6 +1,7 @@
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .pyledshop.constants import MAX_LEDS_PER_SEGMENT, MAX_SEGMENTS, MAX_TOTAL_LEDS
 from .pyledshop.effect_speed_entity import EffectSpeedEntity
@@ -21,12 +22,11 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 light, "Segments", "segments", "leds_per_segment",
                 MAX_SEGMENTS, light.set_segments,
             ),
-        ],
-        update_before_add=True,
+        ]
     )
 
 
-class Sp108eSetupNumber(NumberEntity):
+class Sp108eSetupNumber(CoordinatorEntity, NumberEntity):
     """Strip layout value backed by the controller's SYNC state."""
 
     _attr_entity_category = EntityCategory.CONFIG
@@ -35,6 +35,7 @@ class Sp108eSetupNumber(NumberEntity):
     _attr_native_step = 1
 
     def __init__(self, light, label, attr, other_attr, max_value, setter):
+        super().__init__(light.coordinator)
         self._light = light
         self._attr = attr
         self._other_attr = other_attr  # the other factor of the LED total
