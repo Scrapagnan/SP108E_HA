@@ -30,5 +30,21 @@
         }
       }
     }
+  },
+  "services": {
+    "show_pixels": {
+      "name": "Pixel anzeigen",
+      "description": "Zeigt eine Farbe pro LED (bis zu 300), bis ein anderer Befehl an das Licht gesendet wird oder für die angegebene Dauer. Danach kehrt der Streifen in den vorherigen Zustand zurück. Verwendet die aktuelle Helligkeit.",
+      "fields": {
+        "pixels": {
+          "name": "Pixel",
+          "description": "Liste von [r, g, b] Farben, ab der ersten LED. LEDs nach dem Ende der Liste bleiben aus."
+        },
+        "duration": {
+          "name": "Dauer",
+          "description": "Sekunden, für die die Pixel angezeigt werden. Leer lassen, um sie bis zum nächsten Befehl zu behalten."
+        }
+      }
+    }
   }
 }

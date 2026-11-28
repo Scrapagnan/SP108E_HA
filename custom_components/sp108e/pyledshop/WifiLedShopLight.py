@@ -7,7 +7,7 @@ from .effects import ALL_EFFECTS, CUSTOM_EFFECTS, CUSTOM_MODE, DEMO_EFFECT, EFFE
 from .constants import (
     Command, CommandFlag, MAX_LEDS_PER_SEGMENT, MAX_SEGMENTS, MAX_TOTAL_LEDS, RGBW_IC_TYPES,
 )
-from .utils import clamp
+from .utils import clamp, preview_frame
 from .WifiLedShopLightState import WifiLedShopLightState
 
 from homeassistant.components.light import (
@@ -33,6 +33,11 @@ _LOGGER = logging.getLogger(__name__)
 # After that the device is the source of truth again, so changes made from the
 # app/remote show up in HA. Raise it if the controller reports stale state longer.
 DESIRED_HOLD_SECONDS = 10
+
+# CMD_CUSTOM_PREVIEW timings, tested on hardware: a frame stays on the strip only
+# 1-3 s, and a connection stops answering after ~5-6 s
+PREVIEW_FRAME_INTERVAL = 0.5
+PREVIEW_RECONNECT_SECONDS = 4
 
 
 class WifiLedShopLight(CoordinatorEntity, LightEntity):
@@ -64,6 +69,11 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         self._desired_until = 0.0  # monotonic() deadline for the desired_* overrides
 
         self._custom_effect = None  # last custom effect set: SYNC can't tell them apart
+
+        # Per-pixel preview kept alive by a background thread until this is set
+        self._preview_stop = threading.Event()
+        self._preview_stop.set()
+        self._preview_task = None
 
         self._attr_name = name
         self._attr_supported_features = LightEntityFeature.EFFECT
@@ -209,6 +219,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         """Turn on the light with optional parameters (async)."""
         if self._hass is None:
             return
+        self.stop_preview()
 
         # DEMO cycles the presets with their own colors: a color makes no sense
         if kwargs.get(ATTR_EFFECT) == DEMO_EFFECT and (
@@ -398,7 +409,9 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         """Turn off the light (async)."""
         if self._hass is None:
             return
-        
+        # The preview shows even with the strip off, where no TOGGLE is sent
+        self.stop_preview()
+
         async with self._command_lock:
             # Check current state (use desired state if available, otherwise sync)
             if self._desired_state is None or monotonic() > self._desired_until:
@@ -458,7 +471,67 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         # Config entities don't poll: push the new state to all of them
         self.coordinator.async_update_listeners()
 
+    def stop_preview(self):
+        """End the per-pixel preview, if any: the strip goes back to its state."""
+        self._preview_stop.set()
+
+    async def async_show_pixels(self, pixels, duration=None):
+        """Show [r, g, b] pixels until another command, or for duration seconds."""
+        if self._hass is None:
+            return
+        try:
+            frame = preview_frame(pixels, self._state.leds_per_segment or 1)
+        except (TypeError, ValueError) as e:
+            raise ServiceValidationError(str(e)) from e
+        self.stop_preview()
+        if self._preview_task is not None:
+            await self._preview_task  # old thread exits within a frame/timeout
+        stop = self._preview_stop = threading.Event()
+        deadline = None if duration is None else monotonic() + duration
+        self._preview_task = asyncio.create_task(self._async_preview(frame, stop, deadline))
+
+    async def _async_preview(self, frame, stop, deadline):
+        await self._hass.async_add_executor_job(self._run_preview, frame, stop, deadline)
+        # Preview over: the strip is back to its previous state
+        await self.async_update()
+        self.coordinator.async_update_listeners()
+
+    def _run_preview(self, frame, stop, deadline):
+        """Resend frame until stop is set or deadline passes (blocking)."""
+        start = bytes([CommandFlag.START, 0, 0, 0, Command.CUSTOM_PREVIEW, CommandFlag.END])
+
+        def over():
+            return stop.is_set() or (deadline is not None and monotonic() > deadline)
+
+        while not over():
+            sock = None
+            try:
+                sock = socket.create_connection((self._ip, self._port), self._timeout)
+                # The frame must arrive in one packet, else the pixel layout breaks
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self._preview_exchange(sock, start)
+                reconnect_at = monotonic() + PREVIEW_RECONNECT_SECONDS
+                while not over() and monotonic() < reconnect_at:
+                    self._preview_exchange(sock, frame)
+                    stop.wait(PREVIEW_FRAME_INTERVAL)
+            except OSError as e:  # timeouts too: the controller skips a few s now and then
+                _LOGGER.debug("Preview connection to %s dropped: %s", self._ip, e)
+                stop.wait(PREVIEW_FRAME_INTERVAL)
+            finally:
+                if sock:
+                    sock.close()
+
+    def _preview_exchange(self, sock, data):
+        # Lock per exchange, not per connection: SYNC polling goes on meanwhile
+        with self._socket_lock:
+            sock.sendall(data)
+            reply = sock.recv(16)
+        if reply != b"1":
+            raise OSError(f"Unexpected preview reply {reply!r}")
+
     def send_command(self, command, data=[]):
+        if command not in (Command.SYNC, Command.GET_ID):
+            self.stop_preview()  # any change ends the preview
         with self._socket_lock:
             return self._send_command(command, data)
 
@@ -574,6 +647,11 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         """Called when entity is added to Home Assistant."""
         await super().async_added_to_hass()  # coordinator listener
         self._hass = self.hass
+
+    async def async_will_remove_from_hass(self):
+        """Entry unloaded or entity removed: don't leave the preview thread running."""
+        self.stop_preview()
+        await super().async_will_remove_from_hass()
 
     def __repr__(self):
         return f"""WifiLedShopLight @ {self._ip}:{self._port}

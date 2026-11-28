@@ -35,6 +35,9 @@ class _Entity:
     def unique_id(self):
         return getattr(self, "_attr_unique_id", None)
 
+    async def async_will_remove_from_hass(self):
+        pass
+
     def async_write_ha_state(self):
         pass
 

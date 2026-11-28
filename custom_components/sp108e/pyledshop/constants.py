@@ -28,6 +28,7 @@ class Command(IntEnum):
   SET_SEGMENT_COUNT = 0x2E
   SET_IC_TYPE = 0x1C
   SET_COLOR_ORDER = 0x3C
+  CUSTOM_PREVIEW = 0x24  # own handshake: WifiLedShopLight.async_show_pixels
   AUTO_MODE = 0x06  # cycles through the preset effects by itself
   SYNC = 0x10
   GET_ID = 0x77
