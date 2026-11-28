@@ -76,6 +76,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         self._preview_stop.set()
         self._preview_task = None
         self._preview_lock = asyncio.Lock()
+        self._preview_stops = 0  # bumped by stop_preview: a pending preview checks it
 
         self._attr_name = name
         self._attr_supported_features = LightEntityFeature.EFFECT
@@ -476,6 +477,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
 
     def stop_preview(self):
         """End the per-pixel preview, if any: the strip goes back to its state."""
+        self._preview_stops += 1
         self._preview_stop.set()
 
     async def async_show_pixels(self, pixels, duration=None):
@@ -488,7 +490,10 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             raise ServiceValidationError(str(e)) from e
         # Serialized: two overlapping calls would orphan a preview nothing can stop
         async with self._preview_lock:
-            await self._async_stop_preview()
+            stops = await self._async_stop_preview()
+            if self._preview_stops != stops:
+                # Stopped again (command, removal) while the old preview ended: that wins
+                return
             stop = self._preview_stop = threading.Event()
             deadline = None if duration is None else monotonic() + duration
             # Background task: HA shutdown doesn't wait for an until-stopped preview
@@ -497,10 +502,15 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             )
 
     async def _async_stop_preview(self):
-        """Stop the preview and wait until its thread is done (within a socket timeout)."""
+        """Stop the preview and wait until its thread is done (within a socket timeout).
+
+        Returns the stop count right after stopping, to detect later stops.
+        """
         self.stop_preview()
+        stops = self._preview_stops
         if self._preview_task is not None:
             await self._preview_task
+        return stops
 
     async def _async_preview(self, frame, stop, deadline):
         await self._hass.async_add_executor_job(self._run_preview, frame, stop, deadline)

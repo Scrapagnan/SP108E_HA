@@ -493,3 +493,22 @@ def test_entity_removal_waits_for_preview(light, controller, preview_socket):
 def test_show_pixels_overflow_is_validation_error(light):
     with pytest.raises(ServiceValidationError):
         run(light.async_show_pixels([[float("inf"), 0, 0]]))
+
+
+@pytest.mark.parametrize("stopper", ["turn_off", "removal"])
+def test_stop_while_replacing_wins(light, preview_socket, stopper):
+    """A stop that arrives while the old preview is still ending: new one never starts."""
+    async def scenario():
+        await light.async_show_pixels([[255, 0, 0]])
+        await asyncio.sleep(0.05)
+        old = light._preview_task
+        replace = asyncio.create_task(light.async_show_pixels([[0, 255, 0]], duration=1))
+        await asyncio.sleep(0)  # replace is now waiting for the old thread
+        if stopper == "turn_off":
+            await light.async_turn_off()
+        else:
+            await light.async_will_remove_from_hass()
+        await replace
+        assert light._preview_task is old and old.done()  # no new preview started
+
+    run(scenario())
