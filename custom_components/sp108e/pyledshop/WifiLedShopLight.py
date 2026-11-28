@@ -82,6 +82,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         self._preview_task = None
         self._preview_lock = asyncio.Lock()
         self._preview_stops = 0  # bumped by stop_preview: a pending preview checks it
+        self._preview_failures = 0  # failed preview connections in a row (offline check)
 
         self._attr_name = name
         self._attr_supported_features = LightEntityFeature.EFFECT
@@ -500,7 +501,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         try:
             if scroll:
                 # Pad to the strip so the pattern wraps around it, LEDs after it off
-                ring = list(pixels) + [[0, 0, 0]] * (leds - len(pixels))
+                ring = (list(pixels) + [[0, 0, 0]] * leds)[:leds]
                 frames = [preview_frame(ring[-k:] + ring[:-k], leds) for k in range(len(ring))]
             else:
                 frames = [preview_frame(pixels, leds)]
@@ -552,7 +553,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         def over():
             return stop.is_set() or (deadline is not None and monotonic() > deadline)
 
-        failures = n = 0
+        self._preview_failures = n = 0
         while not over():
             sock = None
             try:
@@ -561,14 +562,17 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 sock.settimeout(PREVIEW_REPLY_TIMEOUT)
                 self._preview_exchange(sock, start)
-                failures = 0
+                self._preview_failures = 0
                 reconnect_at = monotonic() + PREVIEW_RECONNECT_SECONDS
+                next_at = monotonic()  # paced on a schedule: speed is real LEDs/s
                 while not over() and monotonic() < reconnect_at:
                     self._preview_exchange(sock, frames[n % len(frames)])
                     n += 1
-                    stop.wait(interval)
+                    next_at += interval
+                    stop.wait(max(0, next_at - monotonic()))
             except OSError as e:  # timeouts too: the controller skips a few s now and then
-                failures += 1
+                self._preview_failures += 1
+                failures = self._preview_failures
                 # Single drops are normal; many in a row: controller offline
                 log = _LOGGER.warning if failures == PREVIEW_WARN_FAILURES else _LOGGER.debug
                 log("Preview connection to %s failed %d times in a row: %s",
@@ -669,7 +673,10 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             return
         if not self._preview_stop.is_set():
             # A SYNC drops the preview connection (tested: a gap on the strip), and
-            # the state doesn't change during a preview: keep the last one
+            # the state doesn't change during a preview: keep the last one. The
+            # preview's own connections tell whether the controller is offline.
+            if self._preview_failures >= PREVIEW_WARN_FAILURES:
+                raise ConnectionError(f"Preview to {self._ip} failing: controller offline")
             return
         async with self._update_lock:
             response = await self._hass.async_add_executor_job(

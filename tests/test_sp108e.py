@@ -560,3 +560,37 @@ def test_scroll_speed_limits(light, preview_socket):
         with pytest.raises(ServiceValidationError):
             run(light.async_show_pixels([[255, 0, 0]], scroll=True, speed=speed))
     assert preview_socket == []
+
+
+def test_scroll_more_pixels_than_leds_wraps_at_strip_end(light, monkeypatch):
+    """Extra pixels can't stretch the ring: it is the strip, so the pattern re-enters."""
+    got = {}
+    monkeypatch.setattr(light, "_run_preview",
+                        lambda frames, interval, stop, deadline: got.update(f=frames))
+
+    async def scenario():
+        await light.async_show_pixels([[255, 255, 255]] + [[0, 0, 0]] * 174, scroll=True)
+        await light._preview_task
+
+    run(scenario())
+    assert len(got["f"]) == 174
+    assert _lit(got["f"][173]) == [519] and _lit(got["f"][0]) == [0]  # last LED, then first
+
+
+def test_preview_offline_makes_poll_fail(light, controller, monkeypatch):
+    """SYNC is skipped during a preview: its failing connections mark the device offline."""
+    def refuse(addr, timeout):
+        raise ConnectionRefusedError("offline")
+
+    monkeypatch.setattr(light_module.socket, "create_connection", refuse)
+    monkeypatch.setattr(light_module, "PREVIEW_FRAME_INTERVAL", 0.01)
+
+    async def scenario():
+        await light.async_show_pixels([[0, 0, 255]])
+        await asyncio.sleep(0.2)  # > PREVIEW_WARN_FAILURES failed connections
+        with pytest.raises(ConnectionError):
+            await light.async_sync()
+        await light._async_stop_preview()
+
+    run(scenario())
+    assert controller.sent == []  # still no SYNC while the preview ran
