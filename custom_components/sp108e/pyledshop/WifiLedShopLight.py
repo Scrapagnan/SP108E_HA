@@ -38,6 +38,8 @@ DESIRED_HOLD_SECONDS = 10
 # 1-3 s, and a connection stops answering after ~5-6 s
 PREVIEW_FRAME_INTERVAL = 0.5
 PREVIEW_RECONNECT_SECONDS = 4
+# Replies take ~25 ms; a frame stays lit 1-3 s, so reconnect before the strip goes dark
+PREVIEW_REPLY_TIMEOUT = 1
 PREVIEW_WARN_FAILURES = 5  # failed (re)connections in a row before a warning
 
 
@@ -517,6 +519,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         if not stop.is_set():
             # Duration over: the strip is back to its previous state. When stopped,
             # whoever stopped it (command, new preview, removal) takes care of state.
+            stop.set()  # preview over: SYNC polling resumes
             await self.async_update()
             self.coordinator.async_update_listeners()
 
@@ -534,6 +537,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
                 sock = socket.create_connection((self._ip, self._port), self._timeout)
                 # The frame must arrive in one packet, else the pixel layout breaks
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.settimeout(PREVIEW_REPLY_TIMEOUT)
                 self._preview_exchange(sock, start)
                 failures = 0
                 reconnect_at = monotonic() + PREVIEW_RECONNECT_SECONDS
@@ -639,6 +643,10 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
     async def async_sync(self):
         """Update state from device; raises ConnectionError (coordinator poll)."""
         if self._hass is None:
+            return
+        if not self._preview_stop.is_set():
+            # A SYNC drops the preview connection (tested: a gap on the strip), and
+            # the state doesn't change during a preview: keep the last one
             return
         async with self._update_lock:
             response = await self._hass.async_add_executor_job(

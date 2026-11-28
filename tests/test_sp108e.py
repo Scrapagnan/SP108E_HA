@@ -363,6 +363,7 @@ class FakePreviewSocket:
         FakePreviewSocket.connections.append(self)
 
     def setsockopt(self, *a): pass
+    def settimeout(self, t): self.timeout = t
     def sendall(self, data): self.sent.append(bytes(data))
 
     def recv(self, n):
@@ -512,3 +513,16 @@ def test_stop_while_replacing_wins(light, preview_socket, stopper):
         assert light._preview_task is old and old.done()  # no new preview started
 
     run(scenario())
+
+
+def test_no_sync_poll_during_preview(light, controller, preview_socket):
+    """SYNC breaks the preview connection: the coordinator poll skips it meanwhile."""
+    async def scenario():
+        await light.async_show_pixels([[0, 0, 255]])
+        await light.async_sync()
+        assert controller.sent == []
+        await light._async_stop_preview()
+        await light.async_sync()
+
+    run(scenario())
+    assert controller.commands() == [Command.SYNC]  # polled again once it's over
