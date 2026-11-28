@@ -9,4 +9,5 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up sp108e light from a config entry."""
-    async_add_entities([entry.runtime_data], update_before_add=True)
+    # State already read by the coordinator's first refresh
+    async_add_entities([entry.runtime_data])

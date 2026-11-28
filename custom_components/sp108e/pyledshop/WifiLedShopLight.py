@@ -391,7 +391,8 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             # Ensure internal state reflects on
             self._desired_state = True
             self._state.is_on = True
-            self.async_write_ha_state()
+            # Speed etc. may have changed too: push to all entities
+            self.coordinator.async_update_listeners()
 
     async def async_turn_off(self, **kwargs):
         """Turn off the light (async)."""
@@ -411,7 +412,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             else:
                 self._desired_state = False
                 self._state.is_on = False
-            self.async_write_ha_state()
+            self.coordinator.async_update_listeners()
 
     def set_ic_type(self, ic_type):
         self.send_command(Command.SET_IC_TYPE, [ic_type])
@@ -542,38 +543,37 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             response = await self._hass.async_add_executor_job(
                 self.send_command, Command.SYNC, []
             )
-            if response:
-                # Update state from device
-                self._state.update_from_sync(bytearray(response))
+            if not response:  # connected but no answer: entities go unavailable
+                raise ConnectionError(f"Empty SYNC reply from {self._ip}")
+            # Update state from device
+            self._state.update_from_sync(bytearray(response))
 
-                if monotonic() > self._desired_until:
-                    # Hold expired: device is the truth again (app/remote changes)
-                    self._desired_state = None
-                    self._desired_brightness = None
-                    self._desired_color = None
-                    self._desired_effect = None
+            if monotonic() > self._desired_until:
+                # Hold expired: device is the truth again (app/remote changes)
+                self._desired_state = None
+                self._desired_brightness = None
+                self._desired_color = None
+                self._desired_effect = None
 
-                # Use desired values as source of truth (don't let sync override)
-                if self._desired_state is not None:
-                    self._state.is_on = self._desired_state
-                
-                if self._desired_brightness is not None:
-                    self._state.brightness = self._desired_brightness
-                
-                if self._desired_color is not None:
-                    self._state.color = self._desired_color
-                
-                if self._desired_effect is not None:
-                    # Update mode from desired effect (custom ones: set_custom sets CUSTOM_MODE)
-                    if self._desired_effect in ALL_EFFECTS:
-                        self._state.mode = ALL_EFFECTS[self._desired_effect]
+            # Use desired values as source of truth (don't let sync override)
+            if self._desired_state is not None:
+                self._state.is_on = self._desired_state
+            
+            if self._desired_brightness is not None:
+                self._state.brightness = self._desired_brightness
+            
+            if self._desired_color is not None:
+                self._state.color = self._desired_color
+            
+            if self._desired_effect is not None:
+                # Update mode from desired effect (custom ones: set_custom sets CUSTOM_MODE)
+                if self._desired_effect in ALL_EFFECTS:
+                    self._state.mode = ALL_EFFECTS[self._desired_effect]
 
     async def async_added_to_hass(self):
         """Called when entity is added to Home Assistant."""
         await super().async_added_to_hass()  # coordinator listener
         self._hass = self.hass
-        # Do initial update
-        await self.async_update()
 
     def __repr__(self):
         return f"""WifiLedShopLight @ {self._ip}:{self._port}

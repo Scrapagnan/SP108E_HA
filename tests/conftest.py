@@ -7,6 +7,7 @@ Run with: python -m pytest tests
 import asyncio
 import enum
 import importlib
+import importlib.util
 import pathlib
 import sys
 import types
@@ -61,6 +62,20 @@ class _CoordinatorEntity(_Entity):
         pass
 
 
+class _UpdateFailed(Exception):
+    pass
+
+
+class _DataUpdateCoordinator:
+    """Only what async_setup_entry uses: the first refresh runs update_method."""
+
+    def __init__(self, hass, logger, *, config_entry, name, update_interval):
+        self.update_method = None
+
+    async def async_config_entry_first_refresh(self):
+        await self.update_method()
+
+
 class FakeCoordinator:
     last_update_success = True
 
@@ -91,8 +106,12 @@ _module("homeassistant.components.number", NumberEntity=_Entity,
 _module("homeassistant.helpers.entity",
         EntityCategory=enum.Enum("EntityCategory", "CONFIG DIAGNOSTIC"))
 _module("homeassistant.helpers.restore_state", RestoreEntity=_RestoreEntity)
-_module("homeassistant.helpers.update_coordinator", CoordinatorEntity=_CoordinatorEntity)
-_module("homeassistant.exceptions", ServiceValidationError=_ServiceValidationError)
+_module("homeassistant.helpers.update_coordinator", CoordinatorEntity=_CoordinatorEntity,
+        DataUpdateCoordinator=_DataUpdateCoordinator, UpdateFailed=_UpdateFailed)
+_module("homeassistant.config_entries", ConfigEntry=object)
+_module("homeassistant.core", HomeAssistant=object)
+_module("homeassistant.exceptions", ServiceValidationError=_ServiceValidationError,
+        ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}))
 _module("homeassistant.util.color",
         color_hs_to_RGB=lambda h, s: (255, 0, 0),
         color_RGB_to_hs=lambda r, g, b: (0.0, 100.0))
@@ -108,6 +127,12 @@ light_module = importlib.import_module("sp108e.pyledshop.WifiLedShopLight")
 select_module = importlib.import_module("sp108e.select")
 number_module = importlib.import_module("sp108e.number")
 sensor_module = importlib.import_module("sp108e.sensor")
+# The package's own __init__ (entry setup), loaded under another name
+_spec = importlib.util.spec_from_file_location(
+    "sp108e._entry", ROOT / "__init__.py", submodule_search_locations=None)  # a module, so
+# ".pyledshop" resolves to the already imported sp108e.pyledshop
+init_module = sys.modules[_spec.name] = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(init_module)
 
 # Real SYNC reply from an SP108E: off, mode 0xFA, GRB, 174 LEDs x 1 segment, WS2811,
 # 3 recorded patterns
