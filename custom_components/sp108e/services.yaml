@@ -27,3 +27,34 @@ show_pixels:
           min: 1
           max: 20
           unit_of_measurement: LED/s
+
+record_custom_effect:
+  target:
+    entity:
+      integration: sp108e
+      domain: light
+  fields:
+    pixels:
+      required: true
+      example: "[[255, 0, 0], [0, 255, 0], [0, 0, 255]]"
+      selector:
+        object:
+    scroll:
+      default: false
+      selector:
+        boolean:
+
+delete_custom_effect:
+  target:
+    entity:
+      integration: sp108e
+      domain: light
+  fields:
+    slot:
+      required: true
+      example: 4
+      selector:
+        number:
+          min: 1
+          max: 12
+          mode: box

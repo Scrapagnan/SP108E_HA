@@ -55,6 +55,30 @@
           "description": "Scroll speed in LEDs per second (max 20: faster can hang the controller)."
         }
       }
+    },
+    "record_custom_effect": {
+      "name": "Record custom effect",
+      "description": "Stores the pixels as a new custom effect on the controller (up to 12), like the LED Shop app. The controller plays it right away; the Effect Speed sets how fast it runs.",
+      "fields": {
+        "pixels": {
+          "name": "Pixels",
+          "description": "List of [r, g, b] colors, from the first LED on. LEDs past the list stay off."
+        },
+        "scroll": {
+          "name": "Scroll",
+          "description": "Move the pixels once around the strip during the effect, so it loops seamlessly."
+        }
+      }
+    },
+    "delete_custom_effect": {
+      "name": "Delete custom effect",
+      "description": "Deletes a recorded custom effect from the controller. The effects after it move down one slot.",
+      "fields": {
+        "slot": {
+          "name": "Slot",
+          "description": "Number of the custom effect to delete (1 = Custom Effect 1)."
+        }
+      }
     }
   }
 }

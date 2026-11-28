@@ -44,6 +44,10 @@ PREVIEW_REPLY_TIMEOUT = 1
 # controller once hung until power-cycled
 PREVIEW_MAX_SPEED = 20
 PREVIEW_WARN_FAILURES = 5  # failed (re)connections in a row before a warning
+# Custom effect recording, as the LED Shop app does it (decompiled, tested): exactly
+# 300 preview-format rows, played back at the Effect Speed; the controller holds 12
+RECORD_ROWS = 300
+MAX_RECORDS = 12
 
 
 class WifiLedShopLight(CoordinatorEntity, LightEntity):
@@ -497,16 +501,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             return
         if not 1 <= speed <= PREVIEW_MAX_SPEED:
             raise ServiceValidationError(f"Speed must be 1-{PREVIEW_MAX_SPEED} LEDs/s")
-        leds = self._state.leds_per_segment or 1
-        try:
-            if scroll:
-                # Pad to the strip so the pattern wraps around it, LEDs after it off
-                ring = (list(pixels) + [[0, 0, 0]] * leds)[:leds]
-                frames = [preview_frame(ring[-k:] + ring[:-k], leds) for k in range(len(ring))]
-            else:
-                frames = [preview_frame(pixels, leds)]
-        except (TypeError, ValueError, OverflowError) as e:
-            raise ServiceValidationError(str(e)) from e
+        frames = self._frames(pixels, scroll)
         interval = 1 / speed if scroll else PREVIEW_FRAME_INTERVAL
         # Serialized: two overlapping calls would orphan a preview nothing can stop
         async with self._preview_lock:
@@ -520,6 +515,80 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             self._preview_task = self._hass.async_create_background_task(
                 self._async_preview(frames, interval, stop, deadline), "sp108e preview"
             )
+
+    def _frames(self, pixels, scroll):
+        """Preview frames for [r, g, b] pixels: one, or one per LED step when scrolling."""
+        leds = self._state.leds_per_segment or 1
+        try:
+            if scroll:
+                # Pad to the strip so the pattern wraps around it, LEDs after it off
+                ring = (list(pixels) + [[0, 0, 0]] * leds)[:leds]
+                return [preview_frame(ring[-k:] + ring[:-k], leds) for k in range(len(ring))]
+            return [preview_frame(pixels, leds)]
+        except (TypeError, ValueError, OverflowError) as e:
+            raise ServiceValidationError(str(e)) from e
+
+    async def async_record_custom_effect(self, pixels, scroll=False):
+        """Store [r, g, b] pixels as a new custom effect (the controller plays it).
+
+        scroll: the pattern goes once around the strip over the recording, so it
+        loops seamlessly; the Effect Speed sets how fast.
+        """
+        if (self._state.recorded_patterns or 0) >= MAX_RECORDS:
+            raise ServiceValidationError(f"All {MAX_RECORDS} custom effect slots are used")
+        frames = self._frames(pixels, scroll)
+        # Spread the frames over the fixed row count: one loop, no jump at the end
+        rows = [frames[i * len(frames) // RECORD_ROWS] for i in range(RECORD_ROWS)]
+        count = await self._async_custom_command(self._record_custom, rows)
+        self._custom_effect = f"Custom Effect {count}"
+
+    async def async_delete_custom_effect(self, slot):
+        """Delete custom effect slot (1-based); the ones after it move down."""
+        recorded = self._state.recorded_patterns or 0
+        if not 1 <= slot <= recorded:
+            raise ServiceValidationError(f"Slot must be 1-{recorded} ({recorded} recorded)")
+        await self._async_custom_command(self._delete_custom, slot)
+
+    async def _async_custom_command(self, func, arg):
+        """Run a custom effect write, then SYNC so the recorded count updates."""
+        await self._async_stop_preview()  # its socket would break the exchange
+        async with self._command_lock:
+            result = await self._hass.async_add_executor_job(func, arg)
+        await self.async_update()
+        self.coordinator.async_update_listeners()
+        return result
+
+    def _record_custom(self, rows):
+        """CUSTOM_RECORD, the rows, then GET_RECORD_NUM on one connection; returns the count."""
+        with self._socket_lock, socket.create_connection(
+            (self._ip, self._port), self._timeout
+        ) as sock:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # one row per packet
+            self._expect_ack(sock, self._packet(Command.CUSTOM_RECORD))
+            for row in rows:
+                self._expect_ack(sock, row)
+            sock.sendall(self._packet(Command.GET_RECORD_NUM))
+            reply = sock.recv(16)
+        if len(reply) != 1:
+            raise ConnectionError(f"Unexpected record count reply {reply!r}")
+        return reply[0]
+
+    def _delete_custom(self, slot):
+        with self._socket_lock, socket.create_connection(
+            (self._ip, self._port), self._timeout
+        ) as sock:
+            self._expect_ack(sock, self._packet(Command.CUSTOM_DELETE, slot))
+
+    @staticmethod
+    def _packet(command, data=0):
+        return bytes([CommandFlag.START, data, 0, 0, command, CommandFlag.END])
+
+    @staticmethod
+    def _expect_ack(sock, data):
+        sock.sendall(data)
+        reply = sock.recv(16)
+        if reply != b"1":
+            raise ConnectionError(f"Unexpected reply {reply!r}")
 
     async def _async_stop_preview(self):
         """Stop the preview and wait until its thread is done (within a socket timeout).
