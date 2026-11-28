@@ -7,7 +7,7 @@ from .effects import ALL_EFFECTS, CUSTOM_EFFECTS, CUSTOM_MODE, DEMO_EFFECT, EFFE
 from .constants import (
     Command, CommandFlag, MAX_LEDS_PER_SEGMENT, MAX_SEGMENTS, MAX_TOTAL_LEDS, RGBW_IC_TYPES,
 )
-from .utils import clamp
+from .utils import clamp, preview_frame
 from .WifiLedShopLightState import WifiLedShopLightState
 
 from homeassistant.components.light import (
@@ -33,6 +33,17 @@ _LOGGER = logging.getLogger(__name__)
 # After that the device is the source of truth again, so changes made from the
 # app/remote show up in HA. Raise it if the controller reports stale state longer.
 DESIRED_HOLD_SECONDS = 10
+
+# CMD_CUSTOM_PREVIEW timings, tested on hardware: a frame stays on the strip only
+# 1-3 s, and a connection stops answering after ~5-6 s
+PREVIEW_FRAME_INTERVAL = 0.5
+PREVIEW_RECONNECT_SECONDS = 4
+# Replies take ~25 ms; a frame stays lit 1-3 s, so reconnect before the strip goes dark
+PREVIEW_REPLY_TIMEOUT = 1
+# Scrolling: one frame per LED step. 20 fps ran 10 min fine; after 30 fps the
+# controller once hung until power-cycled
+PREVIEW_MAX_SPEED = 20
+PREVIEW_WARN_FAILURES = 5  # failed (re)connections in a row before a warning
 
 
 class WifiLedShopLight(CoordinatorEntity, LightEntity):
@@ -64,6 +75,14 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         self._desired_until = 0.0  # monotonic() deadline for the desired_* overrides
 
         self._custom_effect = None  # last custom effect set: SYNC can't tell them apart
+
+        # Per-pixel preview kept alive by a background thread until this is set
+        self._preview_stop = threading.Event()
+        self._preview_stop.set()
+        self._preview_task = None
+        self._preview_lock = asyncio.Lock()
+        self._preview_stops = 0  # bumped by stop_preview: a pending preview checks it
+        self._preview_failures = 0  # failed preview connections in a row (offline check)
 
         self._attr_name = name
         self._attr_supported_features = LightEntityFeature.EFFECT
@@ -209,6 +228,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         """Turn on the light with optional parameters (async)."""
         if self._hass is None:
             return
+        self.stop_preview()
 
         # DEMO cycles the presets with their own colors: a color makes no sense
         if kwargs.get(ATTR_EFFECT) == DEMO_EFFECT and (
@@ -398,7 +418,9 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         """Turn off the light (async)."""
         if self._hass is None:
             return
-        
+        # The preview shows even with the strip off, where no TOGGLE is sent
+        self.stop_preview()
+
         async with self._command_lock:
             # Check current state (use desired state if available, otherwise sync)
             if self._desired_state is None or monotonic() > self._desired_until:
@@ -453,10 +475,120 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
 
     async def async_run_command(self, func, *args):
         """Run a blocking setter (e.g. set_speed) without interleaving with other commands."""
+        self.stop_preview()  # now, not once the command lock is free (could be a later preview)
         async with self._command_lock:
             await self._hass.async_add_executor_job(func, *args)
         # Config entities don't poll: push the new state to all of them
         self.coordinator.async_update_listeners()
+
+    def stop_preview(self):
+        """End the per-pixel preview, if any: the strip goes back to its state."""
+        self._preview_stops += 1
+        self._preview_stop.set()
+
+    async def async_show_pixels(self, pixels, duration=None, scroll=False,
+                                speed=PREVIEW_MAX_SPEED):
+        """Show [r, g, b] pixels until another command, or for duration seconds.
+
+        scroll: move the pattern along the strip by one LED per frame (speed LEDs/s),
+        re-entering at the start once it leaves the end.
+        """
+        if self._hass is None:
+            return
+        if not 1 <= speed <= PREVIEW_MAX_SPEED:
+            raise ServiceValidationError(f"Speed must be 1-{PREVIEW_MAX_SPEED} LEDs/s")
+        leds = self._state.leds_per_segment or 1
+        try:
+            if scroll:
+                # Pad to the strip so the pattern wraps around it, LEDs after it off
+                ring = (list(pixels) + [[0, 0, 0]] * leds)[:leds]
+                frames = [preview_frame(ring[-k:] + ring[:-k], leds) for k in range(len(ring))]
+            else:
+                frames = [preview_frame(pixels, leds)]
+        except (TypeError, ValueError, OverflowError) as e:
+            raise ServiceValidationError(str(e)) from e
+        interval = 1 / speed if scroll else PREVIEW_FRAME_INTERVAL
+        # Serialized: two overlapping calls would orphan a preview nothing can stop
+        async with self._preview_lock:
+            stops = await self._async_stop_preview()
+            if self._preview_stops != stops:
+                # Stopped again (command, removal) while the old preview ended: that wins
+                return
+            stop = self._preview_stop = threading.Event()
+            deadline = None if duration is None else monotonic() + duration
+            # Background task: HA shutdown doesn't wait for an until-stopped preview
+            self._preview_task = self._hass.async_create_background_task(
+                self._async_preview(frames, interval, stop, deadline), "sp108e preview"
+            )
+
+    async def _async_stop_preview(self):
+        """Stop the preview and wait until its thread is done (within a socket timeout).
+
+        Returns the stop count right after stopping, to detect later stops.
+        """
+        self.stop_preview()
+        stops = self._preview_stops
+        if self._preview_task is not None:
+            await self._preview_task
+        return stops
+
+    async def _async_preview(self, frames, interval, stop, deadline):
+        await self._hass.async_add_executor_job(
+            self._run_preview, frames, interval, stop, deadline
+        )
+        if not stop.is_set():
+            # Duration over: the strip is back to its previous state. When stopped,
+            # whoever stopped it (command, new preview, removal) takes care of state.
+            stop.set()  # preview over: SYNC polling resumes
+            await self.async_update()
+            self.coordinator.async_update_listeners()
+
+    def _run_preview(self, frames, interval, stop, deadline):
+        """Send frames in a loop until stop is set or deadline passes (blocking).
+
+        One frame: resent to keep it on the strip. Several: an animation.
+        """
+        start = bytes([CommandFlag.START, 0, 0, 0, Command.CUSTOM_PREVIEW, CommandFlag.END])
+
+        def over():
+            return stop.is_set() or (deadline is not None and monotonic() > deadline)
+
+        self._preview_failures = n = 0
+        while not over():
+            sock = None
+            try:
+                sock = socket.create_connection((self._ip, self._port), self._timeout)
+                # The frame must arrive in one packet, else the pixel layout breaks
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.settimeout(PREVIEW_REPLY_TIMEOUT)
+                self._preview_exchange(sock, start)
+                self._preview_failures = 0
+                reconnect_at = monotonic() + PREVIEW_RECONNECT_SECONDS
+                next_at = monotonic()  # paced on a schedule: speed is real LEDs/s
+                while not over() and monotonic() < reconnect_at:
+                    self._preview_exchange(sock, frames[n % len(frames)])
+                    n += 1
+                    next_at += interval
+                    stop.wait(max(0, next_at - monotonic()))
+            except OSError as e:  # timeouts too: the controller skips a few s now and then
+                self._preview_failures += 1
+                failures = self._preview_failures
+                # Single drops are normal; many in a row: controller offline
+                log = _LOGGER.warning if failures == PREVIEW_WARN_FAILURES else _LOGGER.debug
+                log("Preview connection to %s failed %d times in a row: %s",
+                    self._ip, failures, e)
+                stop.wait(PREVIEW_FRAME_INTERVAL)
+            finally:
+                if sock:
+                    sock.close()
+
+    def _preview_exchange(self, sock, data):
+        # Lock per exchange, not per connection: SYNC polling goes on meanwhile
+        with self._socket_lock:
+            sock.sendall(data)
+            reply = sock.recv(16)
+        if reply != b"1":
+            raise OSError(f"Unexpected preview reply {reply!r}")
 
     def send_command(self, command, data=[]):
         with self._socket_lock:
@@ -539,6 +671,13 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         """Update state from device; raises ConnectionError (coordinator poll)."""
         if self._hass is None:
             return
+        if not self._preview_stop.is_set():
+            # A SYNC drops the preview connection (tested: a gap on the strip), and
+            # the state doesn't change during a preview: keep the last one. The
+            # preview's own connections tell whether the controller is offline.
+            if self._preview_failures >= PREVIEW_WARN_FAILURES:
+                raise ConnectionError(f"Preview to {self._ip} failing: controller offline")
+            return
         async with self._update_lock:
             response = await self._hass.async_add_executor_job(
                 self.send_command, Command.SYNC, []
@@ -574,6 +713,11 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         """Called when entity is added to Home Assistant."""
         await super().async_added_to_hass()  # coordinator listener
         self._hass = self.hass
+
+    async def async_will_remove_from_hass(self):
+        """Entry unloaded or entity removed: don't leave the preview thread running."""
+        await self._async_stop_preview()
+        await super().async_will_remove_from_hass()
 
     def __repr__(self):
         return f"""WifiLedShopLight @ {self._ip}:{self._port}

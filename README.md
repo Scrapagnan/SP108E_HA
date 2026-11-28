@@ -12,6 +12,20 @@
 * Strip setup: IC Type, Color Order, LEDs per Segment and Segments (under the device's Configuration section).
   The controller supports at most 2048 LEDs in total (LEDs per segment × segments); larger values are refused
   because the controller would reset its layout to defaults.
+* `sp108e.show_pixels` service: one color per LED (up to 300), e.g. for progress bars or notifications.
+  The controller shows such a frame for only 1–3 s, so the integration resends it until the next command
+  to the light (or for `duration` seconds); then the strip returns to its previous state. It also shows
+  with the light off and uses the current brightness.
+  ```yaml
+  action: sp108e.show_pixels
+  target:
+    entity_id: light.led_strip
+  data:
+    pixels: [[255, 0, 0], [255, 0, 0], [0, 0, 0], [0, 255, 0]]
+    duration: 10
+  ```
+  With `scroll: true` the pixels move along the strip (re-entering at the start) at `speed` LEDs per second,
+  1–20 (default 20). Faster is refused: after a 30 fps test the controller hung until power-cycled.
 * Auto change to solid color when color is selected
 * Default effect and speed configurable via the UI
 * Multiple controllers supported (one per IP)

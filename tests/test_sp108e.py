@@ -1,5 +1,6 @@
 """Regression tests. Protocol facts asserted here were verified on real hardware."""
 import asyncio
+import importlib
 import socket
 
 import pytest
@@ -76,10 +77,14 @@ def test_entry_setup_polls_through_coordinator(controller, monkeypatch):
     hass = FakeHass()
     hass.config_entries = type("CE", (), {"async_forward_entry_setups": staticmethod(
         lambda entry, platforms: asyncio.sleep(0))})()
-    entry = type("Entry", (), {"data": {"host": "192.0.2.1", "name": "Test"}, "options": {}})()
+    entry = type("Entry", (), {"data": {"host": "192.0.2.1", "name": "Test"}, "options": {},
+                               "async_on_unload": lambda self, unsub: None})()
     assert run(init_module.async_setup_entry(hass, entry))
     light = entry.runtime_data
     assert light.recorded_patterns == 3  # read by the coordinator's first refresh
+    light._preview_stop.clear()  # as if a preview ran: HA stop must end it
+    hass.bus.listeners["homeassistant_stop"](None)
+    assert light._preview_stop.is_set()
 
     for reply in (lambda c, d: (_ for _ in ()).throw(ConnectionError("offline")),
                   lambda c, d: b""):  # connected but empty answer
@@ -313,3 +318,279 @@ def test_custom_effect(light, controller):
 def test_custom_mode_not_mistaken_for_preset(light):
     light.set_effect("Custom Effect 1")
     assert light.effect == "Custom Effect 1"  # not preset 1 ('Colors changing meteors')
+
+
+# --- Per-pixel preview (CMD_CUSTOM_PREVIEW 0x24) ----------------------------------
+
+utils = importlib.import_module("sp108e.pyledshop.utils")
+START = bytes([0x38, 0, 0, 0, 0x24, 0x83])
+
+
+def _lit(frame):
+    return [i for i in range(0, 900, 3) if frame[i:i + 3] != b"\0\0\0"]
+
+
+@pytest.mark.parametrize("lps, offsets", [
+    (3, [0, 300, 600]),  # notes.txt examples: 3 and 4 LEDs per segment
+    (4, [0, 225, 450, 675]),
+    (174, [0, 3, 6]),  # our strip: contiguous
+])
+def test_preview_layout(lps, offsets):
+    pixels = [[255, 1, 2]] * len(offsets)
+    frame = utils.preview_frame(pixels, lps)
+    assert len(frame) == 900
+    assert _lit(frame) == offsets
+    assert frame[offsets[-1]:offsets[-1] + 3] == bytes([255, 1, 2])
+
+
+@pytest.mark.parametrize("pixels, lps", [
+    ([[0, 0, 0]] * 301, 174),  # more than 300 pixels
+    ([[0, 0, 0]] * 4, 3),  # 4 x stride 300 > 900 bytes
+    ([[0, 0, 0]], 301),  # stride 0: layout unknown
+    ([[0, 0]], 174),  # not [r, g, b]
+])
+def test_preview_layout_rejected(pixels, lps):
+    with pytest.raises(ValueError):
+        utils.preview_frame(pixels, lps)
+
+
+class FakePreviewSocket:
+    """Answers 0x31 to everything; drop_after makes one connection go silent."""
+    connections = []
+
+    def __init__(self, drop_after=None):
+        self.sent, self.drop_after = [], drop_after
+        FakePreviewSocket.connections.append(self)
+
+    def setsockopt(self, *a): pass
+    def settimeout(self, t): self.timeout = t
+    def sendall(self, data): self.sent.append(bytes(data))
+
+    def recv(self, n):
+        if self.drop_after is not None and len(self.sent) > self.drop_after:
+            raise socket.timeout("controller skipped a frame")
+        return b"\x31"
+
+    def close(self): pass
+
+
+@pytest.fixture
+def preview_socket(monkeypatch):
+    FakePreviewSocket.connections = []
+    drops = iter([2])  # first connection: start + 1 frame, then silent
+
+    monkeypatch.setattr(light_module.socket, "create_connection",
+                        lambda addr, timeout: FakePreviewSocket(next(drops, None)))
+    monkeypatch.setattr(light_module, "PREVIEW_FRAME_INTERVAL", 0.01)
+    monkeypatch.setattr(light_module, "PREVIEW_RECONNECT_SECONDS", 0.05)
+    return FakePreviewSocket.connections
+
+
+def test_show_pixels_keeps_frame_alive(light, controller, preview_socket):
+    async def scenario():
+        await light.async_show_pixels([[255, 255, 255]] * 3, duration=0.3)
+        await light._preview_task
+
+    run(scenario())
+    frame = utils.preview_frame([[255, 255, 255]] * 3, 174)
+    # Reconnected after the silent connection and every PREVIEW_RECONNECT_SECONDS
+    assert len(preview_socket) > 2
+    for conn in preview_socket:
+        assert conn.sent[0] == START  # each connection does the handshake
+        assert set(conn.sent[1:]) <= {frame}
+    assert sum(len(c.sent) - 1 for c in preview_socket) > 5  # frames kept coming
+    assert controller.commands() == [Command.SYNC]  # state refreshed when over
+
+
+def test_show_pixels_until_next_command(light, controller, preview_socket):
+    async def scenario():
+        await light.async_show_pixels([[0, 0, 255]])  # no duration: until stopped
+        await asyncio.sleep(0.1)
+        assert not light._preview_task.done()
+        await light.async_run_command(light.set_speed, 100)
+        await asyncio.wait_for(light._preview_task, 1)
+
+    run(scenario())
+    assert Command.SET_SPEED in controller.commands()
+
+
+def test_turn_off_stops_preview_even_when_off(light, controller, preview_socket):
+    async def scenario():
+        await light.async_show_pixels([[0, 0, 255]])
+        await asyncio.sleep(0.05)
+        await light.async_turn_off()  # REAL_SYNC: already off, no TOGGLE sent
+        await asyncio.wait_for(light._preview_task, 1)
+
+    run(scenario())
+    assert Command.TOGGLE not in controller.commands()
+
+
+def test_new_preview_replaces_running_one(light, preview_socket):
+    async def scenario():
+        await light.async_show_pixels([[255, 0, 0]])
+        first = light._preview_task
+        await asyncio.sleep(0.05)
+        await light.async_show_pixels([[0, 255, 0]], duration=0.05)
+        assert first.done()
+        await light._preview_task
+
+    run(scenario())
+    green = utils.preview_frame([[0, 255, 0]], 174)
+    assert preview_socket[-1].sent[-1] == green
+
+
+def test_show_pixels_invalid_is_validation_error(light, controller, preview_socket):
+    with pytest.raises(ServiceValidationError):
+        run(light.async_show_pixels([[1, 2]]))
+    assert preview_socket == [] and controller.sent == []
+
+
+def test_overlapping_show_pixels_leave_one_preview(light, preview_socket):
+    """Two calls at once: the first preview must not be orphaned (keeps running)."""
+    async def scenario():
+        # Durations only so a regression fails instead of hanging the test run
+        await light.async_show_pixels([[255, 0, 0]], duration=1)
+        await asyncio.sleep(0.05)
+        await asyncio.gather(light.async_show_pixels([[0, 255, 0]], duration=1),
+                             light.async_show_pixels([[0, 0, 255]], duration=1))
+        await asyncio.sleep(0.05)
+        await light.async_turn_off()
+        await asyncio.wait_for(light._preview_task, 1)
+        n = sum(len(c.sent) for c in preview_socket)
+        await asyncio.sleep(0.1)
+        return n
+
+    sent_at_stop = run(scenario())
+    assert sum(len(c.sent) for c in preview_socket) == sent_at_stop  # nothing left sending
+
+
+def test_command_queued_before_preview_does_not_stop_it(light, controller, preview_socket):
+    """Debounced brightness lands after show_pixels started: preview stays."""
+    async def scenario():
+        light._state.is_on = True
+        light._desired_state, light._desired_until = True, float("inf")
+        await light.async_turn_on(brightness=100)  # debounced, sent 0.2 s later
+        await light.async_show_pixels([[0, 0, 255]])
+        await asyncio.sleep(0.4)
+        assert Command.SET_BRIGHTNESS in controller.commands()
+        assert not light._preview_task.done()
+        light.stop_preview()
+        await light._preview_task
+
+    run(scenario())
+
+
+def test_entity_removal_waits_for_preview(light, controller, preview_socket):
+    async def scenario():
+        await light.async_show_pixels([[0, 0, 255]])
+        await asyncio.sleep(0.05)
+        await light.async_will_remove_from_hass()
+        assert light._preview_task.done()
+
+    run(scenario())
+    assert Command.SYNC not in controller.commands()  # no refresh after removal
+
+
+def test_show_pixels_overflow_is_validation_error(light):
+    with pytest.raises(ServiceValidationError):
+        run(light.async_show_pixels([[float("inf"), 0, 0]]))
+
+
+@pytest.mark.parametrize("stopper", ["turn_off", "removal"])
+def test_stop_while_replacing_wins(light, preview_socket, stopper):
+    """A stop that arrives while the old preview is still ending: new one never starts."""
+    async def scenario():
+        await light.async_show_pixels([[255, 0, 0]])
+        await asyncio.sleep(0.05)
+        old = light._preview_task
+        replace = asyncio.create_task(light.async_show_pixels([[0, 255, 0]], duration=1))
+        await asyncio.sleep(0)  # replace is now waiting for the old thread
+        if stopper == "turn_off":
+            await light.async_turn_off()
+        else:
+            await light.async_will_remove_from_hass()
+        await replace
+        assert light._preview_task is old and old.done()  # no new preview started
+
+    run(scenario())
+
+
+def test_no_sync_poll_during_preview(light, controller, preview_socket):
+    """SYNC breaks the preview connection: the coordinator poll skips it meanwhile."""
+    async def scenario():
+        await light.async_show_pixels([[0, 0, 255]])
+        await light.async_sync()
+        assert controller.sent == []
+        await light._async_stop_preview()
+        await light.async_sync()
+
+    run(scenario())
+    assert controller.commands() == [Command.SYNC]  # polled again once it's over
+
+
+def test_scroll_moves_pattern_and_wraps(light, preview_socket):
+    async def scenario():
+        await light.async_show_pixels([[255, 255, 255]] * 5, duration=0.3, scroll=True)
+        await light._preview_task
+
+    run(scenario())
+    frames = [f for c in preview_socket for f in c.sent[1:]]
+    lit = [_lit(f) for f in frames]
+    assert lit[0] == [0, 3, 6, 9, 12]
+    assert lit[1] == [3, 6, 9, 12, 15]  # one LED per frame
+
+
+def test_scroll_wraps_around_strip(light, monkeypatch):
+    """Pattern leaving the end of the 174-LED strip re-enters at the start."""
+    got = {}
+    monkeypatch.setattr(light, "_run_preview",
+                        lambda frames, interval, stop, deadline: got.update(f=frames, i=interval))
+
+    async def scenario():
+        await light.async_show_pixels([[255, 255, 255]] * 5, scroll=True, speed=10)
+        await light._preview_task
+
+    run(scenario())
+    assert len(got["f"]) == 174 and got["i"] == 0.1  # one frame per LED step, 10 LEDs/s
+    assert _lit(got["f"][172]) == [0, 3, 6, 516, 519]  # LEDs 172-173 and 0-2
+
+
+def test_scroll_speed_limits(light, preview_socket):
+    for speed in (0, 21):
+        with pytest.raises(ServiceValidationError):
+            run(light.async_show_pixels([[255, 0, 0]], scroll=True, speed=speed))
+    assert preview_socket == []
+
+
+def test_scroll_more_pixels_than_leds_wraps_at_strip_end(light, monkeypatch):
+    """Extra pixels can't stretch the ring: it is the strip, so the pattern re-enters."""
+    got = {}
+    monkeypatch.setattr(light, "_run_preview",
+                        lambda frames, interval, stop, deadline: got.update(f=frames))
+
+    async def scenario():
+        await light.async_show_pixels([[255, 255, 255]] + [[0, 0, 0]] * 174, scroll=True)
+        await light._preview_task
+
+    run(scenario())
+    assert len(got["f"]) == 174
+    assert _lit(got["f"][173]) == [519] and _lit(got["f"][0]) == [0]  # last LED, then first
+
+
+def test_preview_offline_makes_poll_fail(light, controller, monkeypatch):
+    """SYNC is skipped during a preview: its failing connections mark the device offline."""
+    def refuse(addr, timeout):
+        raise ConnectionRefusedError("offline")
+
+    monkeypatch.setattr(light_module.socket, "create_connection", refuse)
+    monkeypatch.setattr(light_module, "PREVIEW_FRAME_INTERVAL", 0.01)
+
+    async def scenario():
+        await light.async_show_pixels([[0, 0, 255]])
+        await asyncio.sleep(0.2)  # > PREVIEW_WARN_FAILURES failed connections
+        with pytest.raises(ConnectionError):
+            await light.async_sync()
+        await light._async_stop_preview()
+
+    run(scenario())
+    assert controller.sent == []  # still no SYNC while the preview ran

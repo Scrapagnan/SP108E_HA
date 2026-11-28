@@ -1,6 +1,17 @@
+import voluptuous as vol
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+# Pixels are checked by WifiLedShopLight.async_show_pixels (layout depends on the strip)
+SHOW_PIXELS_SCHEMA = {
+    vol.Required("pixels"): list,
+    vol.Optional("duration"): vol.All(vol.Coerce(float), vol.Range(min=1, max=3600)),
+    vol.Optional("scroll"): bool,
+    vol.Optional("speed"): vol.All(vol.Coerce(int), vol.Range(min=1, max=20)),
+}
 
 
 async def async_setup_entry(
@@ -11,3 +22,6 @@ async def async_setup_entry(
     """Set up sp108e light from a config entry."""
     # State already read by the coordinator's first refresh
     async_add_entities([entry.runtime_data])
+    entity_platform.async_get_current_platform().async_register_entity_service(
+        "show_pixels", SHOW_PIXELS_SCHEMA, "async_show_pixels"
+    )

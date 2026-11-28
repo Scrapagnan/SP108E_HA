@@ -35,6 +35,9 @@ class _Entity:
     def unique_id(self):
         return getattr(self, "_attr_unique_id", None)
 
+    async def async_will_remove_from_hass(self):
+        pass
+
     def async_write_ha_state(self):
         pass
 
@@ -110,6 +113,7 @@ _module("homeassistant.helpers.update_coordinator", CoordinatorEntity=_Coordinat
         DataUpdateCoordinator=_DataUpdateCoordinator, UpdateFailed=_UpdateFailed)
 _module("homeassistant.config_entries", ConfigEntry=object)
 _module("homeassistant.core", HomeAssistant=object)
+_module("homeassistant.const", EVENT_HOMEASSISTANT_STOP="homeassistant_stop")
 _module("homeassistant.exceptions", ServiceValidationError=_ServiceValidationError,
         ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}))
 _module("homeassistant.util.color",
@@ -164,6 +168,17 @@ class FakeHass:
     async def async_add_executor_job(self, func, *args):
         # Real worker thread, like HA: lets concurrency bugs show up
         return await asyncio.get_running_loop().run_in_executor(None, func, *args)
+
+    def async_create_background_task(self, coro, name):
+        return asyncio.get_running_loop().create_task(coro)
+
+    class bus:
+        listeners = {}
+
+        @classmethod
+        def async_listen_once(cls, event, callback):
+            cls.listeners[event] = callback
+            return lambda: cls.listeners.pop(event, None)
 
 
 @pytest.fixture
