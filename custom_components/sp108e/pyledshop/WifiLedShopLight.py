@@ -576,7 +576,8 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             except OSError as e:  # ConnectionError, timeouts
                 raise HomeAssistantError(f"Custom effect command to {self._ip} failed: {e}") from e
             finally:
-                # Also after a failure: a partial write may still have changed the count
+                # Also after a failure (a partial write may change the count); right after
+                # an interrupted record the controller still answers b"1": next poll catches up
                 await self.async_update()
                 self.coordinator.async_update_listeners()
 
@@ -776,7 +777,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             # No answer, or b"1" while the controller still waits for record rows
             # (tested: ~5 s after an interrupted record): entities go unavailable
             if not response or len(response) < SYNC_REPLY_LEN:
-                raise ConnectionError(f"Empty SYNC reply from {self._ip}")
+                raise ConnectionError(f"Short SYNC reply from {self._ip}: {response!r}")
             # Update state from device
             self._state.update_from_sync(bytearray(response))
 
