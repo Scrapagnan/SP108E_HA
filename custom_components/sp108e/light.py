@@ -9,6 +9,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 SHOW_PIXELS_SCHEMA = {
     vol.Required("pixels"): list,
     vol.Optional("duration"): vol.All(vol.Coerce(float), vol.Range(min=1, max=3600)),
+    vol.Optional("scroll"): bool,
+    vol.Optional("speed"): vol.All(vol.Coerce(int), vol.Range(min=1, max=20)),
 }
 
 

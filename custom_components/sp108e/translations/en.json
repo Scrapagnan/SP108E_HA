@@ -45,6 +45,14 @@
         "duration": {
           "name": "Duration",
           "description": "Seconds to show the pixels. Leave empty to keep them until the next command."
+        },
+        "scroll": {
+          "name": "Scroll",
+          "description": "Move the pixels along the strip; once past the end they re-enter at the start."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "Scroll speed in LEDs per second (max 20: faster can hang the controller)."
         }
       }
     }

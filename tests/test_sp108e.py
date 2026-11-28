@@ -526,3 +526,37 @@ def test_no_sync_poll_during_preview(light, controller, preview_socket):
 
     run(scenario())
     assert controller.commands() == [Command.SYNC]  # polled again once it's over
+
+
+def test_scroll_moves_pattern_and_wraps(light, preview_socket):
+    async def scenario():
+        await light.async_show_pixels([[255, 255, 255]] * 5, duration=0.3, scroll=True)
+        await light._preview_task
+
+    run(scenario())
+    frames = [f for c in preview_socket for f in c.sent[1:]]
+    lit = [_lit(f) for f in frames]
+    assert lit[0] == [0, 3, 6, 9, 12]
+    assert lit[1] == [3, 6, 9, 12, 15]  # one LED per frame
+
+
+def test_scroll_wraps_around_strip(light, monkeypatch):
+    """Pattern leaving the end of the 174-LED strip re-enters at the start."""
+    got = {}
+    monkeypatch.setattr(light, "_run_preview",
+                        lambda frames, interval, stop, deadline: got.update(f=frames, i=interval))
+
+    async def scenario():
+        await light.async_show_pixels([[255, 255, 255]] * 5, scroll=True, speed=10)
+        await light._preview_task
+
+    run(scenario())
+    assert len(got["f"]) == 174 and got["i"] == 0.1  # one frame per LED step, 10 LEDs/s
+    assert _lit(got["f"][172]) == [0, 3, 6, 516, 519]  # LEDs 172-173 and 0-2
+
+
+def test_scroll_speed_limits(light, preview_socket):
+    for speed in (0, 21):
+        with pytest.raises(ServiceValidationError):
+            run(light.async_show_pixels([[255, 0, 0]], scroll=True, speed=speed))
+    assert preview_socket == []

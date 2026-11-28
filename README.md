@@ -24,6 +24,8 @@
     pixels: [[255, 0, 0], [255, 0, 0], [0, 0, 0], [0, 255, 0]]
     duration: 10
   ```
+  With `scroll: true` the pixels move along the strip (re-entering at the start) at `speed` LEDs per second,
+  1–20 (default 20). Faster is refused: after a 30 fps test the controller hung until power-cycled.
 * Auto change to solid color when color is selected
 * Default effect and speed configurable via the UI
 * Multiple controllers supported (one per IP)

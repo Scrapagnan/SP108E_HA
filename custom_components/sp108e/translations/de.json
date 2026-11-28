@@ -43,6 +43,14 @@
         "duration": {
           "name": "Dauer",
           "description": "Sekunden, für die die Pixel angezeigt werden. Leer lassen, um sie bis zum nächsten Befehl zu behalten."
+        },
+        "scroll": {
+          "name": "Laufen lassen",
+          "description": "Bewegt die Pixel über den Streifen; am Ende beginnen sie wieder am Anfang."
+        },
+        "speed": {
+          "name": "Geschwindigkeit",
+          "description": "Laufgeschwindigkeit in LEDs pro Sekunde (max. 20: schneller kann den Controller aufhängen)."
         }
       }
     }

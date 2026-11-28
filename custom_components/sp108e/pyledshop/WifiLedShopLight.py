@@ -40,6 +40,9 @@ PREVIEW_FRAME_INTERVAL = 0.5
 PREVIEW_RECONNECT_SECONDS = 4
 # Replies take ~25 ms; a frame stays lit 1-3 s, so reconnect before the strip goes dark
 PREVIEW_REPLY_TIMEOUT = 1
+# Scrolling: one frame per LED step. 20 fps ran 10 min fine; after 30 fps the
+# controller once hung until power-cycled
+PREVIEW_MAX_SPEED = 20
 PREVIEW_WARN_FAILURES = 5  # failed (re)connections in a row before a warning
 
 
@@ -482,14 +485,28 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         self._preview_stops += 1
         self._preview_stop.set()
 
-    async def async_show_pixels(self, pixels, duration=None):
-        """Show [r, g, b] pixels until another command, or for duration seconds."""
+    async def async_show_pixels(self, pixels, duration=None, scroll=False,
+                                speed=PREVIEW_MAX_SPEED):
+        """Show [r, g, b] pixels until another command, or for duration seconds.
+
+        scroll: move the pattern along the strip by one LED per frame (speed LEDs/s),
+        re-entering at the start once it leaves the end.
+        """
         if self._hass is None:
             return
+        if not 1 <= speed <= PREVIEW_MAX_SPEED:
+            raise ServiceValidationError(f"Speed must be 1-{PREVIEW_MAX_SPEED} LEDs/s")
+        leds = self._state.leds_per_segment or 1
         try:
-            frame = preview_frame(pixels, self._state.leds_per_segment or 1)
+            if scroll:
+                # Pad to the strip so the pattern wraps around it, LEDs after it off
+                ring = list(pixels) + [[0, 0, 0]] * (leds - len(pixels))
+                frames = [preview_frame(ring[-k:] + ring[:-k], leds) for k in range(len(ring))]
+            else:
+                frames = [preview_frame(pixels, leds)]
         except (TypeError, ValueError, OverflowError) as e:
             raise ServiceValidationError(str(e)) from e
+        interval = 1 / speed if scroll else PREVIEW_FRAME_INTERVAL
         # Serialized: two overlapping calls would orphan a preview nothing can stop
         async with self._preview_lock:
             stops = await self._async_stop_preview()
@@ -500,7 +517,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             deadline = None if duration is None else monotonic() + duration
             # Background task: HA shutdown doesn't wait for an until-stopped preview
             self._preview_task = self._hass.async_create_background_task(
-                self._async_preview(frame, stop, deadline), "sp108e preview"
+                self._async_preview(frames, interval, stop, deadline), "sp108e preview"
             )
 
     async def _async_stop_preview(self):
@@ -514,8 +531,10 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             await self._preview_task
         return stops
 
-    async def _async_preview(self, frame, stop, deadline):
-        await self._hass.async_add_executor_job(self._run_preview, frame, stop, deadline)
+    async def _async_preview(self, frames, interval, stop, deadline):
+        await self._hass.async_add_executor_job(
+            self._run_preview, frames, interval, stop, deadline
+        )
         if not stop.is_set():
             # Duration over: the strip is back to its previous state. When stopped,
             # whoever stopped it (command, new preview, removal) takes care of state.
@@ -523,14 +542,17 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             await self.async_update()
             self.coordinator.async_update_listeners()
 
-    def _run_preview(self, frame, stop, deadline):
-        """Resend frame until stop is set or deadline passes (blocking)."""
+    def _run_preview(self, frames, interval, stop, deadline):
+        """Send frames in a loop until stop is set or deadline passes (blocking).
+
+        One frame: resent to keep it on the strip. Several: an animation.
+        """
         start = bytes([CommandFlag.START, 0, 0, 0, Command.CUSTOM_PREVIEW, CommandFlag.END])
 
         def over():
             return stop.is_set() or (deadline is not None and monotonic() > deadline)
 
-        failures = 0
+        failures = n = 0
         while not over():
             sock = None
             try:
@@ -542,8 +564,9 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
                 failures = 0
                 reconnect_at = monotonic() + PREVIEW_RECONNECT_SECONDS
                 while not over() and monotonic() < reconnect_at:
-                    self._preview_exchange(sock, frame)
-                    stop.wait(PREVIEW_FRAME_INTERVAL)
+                    self._preview_exchange(sock, frames[n % len(frames)])
+                    n += 1
+                    stop.wait(interval)
             except OSError as e:  # timeouts too: the controller skips a few s now and then
                 failures += 1
                 # Single drops are normal; many in a row: controller offline
