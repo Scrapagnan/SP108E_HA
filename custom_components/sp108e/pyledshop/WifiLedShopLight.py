@@ -38,6 +38,7 @@ DESIRED_HOLD_SECONDS = 10
 # 1-3 s, and a connection stops answering after ~5-6 s
 PREVIEW_FRAME_INTERVAL = 0.5
 PREVIEW_RECONNECT_SECONDS = 4
+PREVIEW_WARN_FAILURES = 5  # failed (re)connections in a row before a warning
 
 
 class WifiLedShopLight(CoordinatorEntity, LightEntity):
@@ -74,6 +75,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         self._preview_stop = threading.Event()
         self._preview_stop.set()
         self._preview_task = None
+        self._preview_lock = asyncio.Lock()
 
         self._attr_name = name
         self._attr_supported_features = LightEntityFeature.EFFECT
@@ -466,6 +468,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
 
     async def async_run_command(self, func, *args):
         """Run a blocking setter (e.g. set_speed) without interleaving with other commands."""
+        self.stop_preview()  # now, not once the command lock is free (could be a later preview)
         async with self._command_lock:
             await self._hass.async_add_executor_job(func, *args)
         # Config entities don't poll: push the new state to all of them
@@ -481,20 +484,31 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             return
         try:
             frame = preview_frame(pixels, self._state.leds_per_segment or 1)
-        except (TypeError, ValueError) as e:
+        except (TypeError, ValueError, OverflowError) as e:
             raise ServiceValidationError(str(e)) from e
+        # Serialized: two overlapping calls would orphan a preview nothing can stop
+        async with self._preview_lock:
+            await self._async_stop_preview()
+            stop = self._preview_stop = threading.Event()
+            deadline = None if duration is None else monotonic() + duration
+            # Background task: HA shutdown doesn't wait for an until-stopped preview
+            self._preview_task = self._hass.async_create_background_task(
+                self._async_preview(frame, stop, deadline), "sp108e preview"
+            )
+
+    async def _async_stop_preview(self):
+        """Stop the preview and wait until its thread is done (within a socket timeout)."""
         self.stop_preview()
         if self._preview_task is not None:
-            await self._preview_task  # old thread exits within a frame/timeout
-        stop = self._preview_stop = threading.Event()
-        deadline = None if duration is None else monotonic() + duration
-        self._preview_task = asyncio.create_task(self._async_preview(frame, stop, deadline))
+            await self._preview_task
 
     async def _async_preview(self, frame, stop, deadline):
         await self._hass.async_add_executor_job(self._run_preview, frame, stop, deadline)
-        # Preview over: the strip is back to its previous state
-        await self.async_update()
-        self.coordinator.async_update_listeners()
+        if not stop.is_set():
+            # Duration over: the strip is back to its previous state. When stopped,
+            # whoever stopped it (command, new preview, removal) takes care of state.
+            await self.async_update()
+            self.coordinator.async_update_listeners()
 
     def _run_preview(self, frame, stop, deadline):
         """Resend frame until stop is set or deadline passes (blocking)."""
@@ -503,6 +517,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         def over():
             return stop.is_set() or (deadline is not None and monotonic() > deadline)
 
+        failures = 0
         while not over():
             sock = None
             try:
@@ -510,12 +525,17 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
                 # The frame must arrive in one packet, else the pixel layout breaks
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self._preview_exchange(sock, start)
+                failures = 0
                 reconnect_at = monotonic() + PREVIEW_RECONNECT_SECONDS
                 while not over() and monotonic() < reconnect_at:
                     self._preview_exchange(sock, frame)
                     stop.wait(PREVIEW_FRAME_INTERVAL)
             except OSError as e:  # timeouts too: the controller skips a few s now and then
-                _LOGGER.debug("Preview connection to %s dropped: %s", self._ip, e)
+                failures += 1
+                # Single drops are normal; many in a row: controller offline
+                log = _LOGGER.warning if failures == PREVIEW_WARN_FAILURES else _LOGGER.debug
+                log("Preview connection to %s failed %d times in a row: %s",
+                    self._ip, failures, e)
                 stop.wait(PREVIEW_FRAME_INTERVAL)
             finally:
                 if sock:
@@ -530,8 +550,6 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             raise OSError(f"Unexpected preview reply {reply!r}")
 
     def send_command(self, command, data=[]):
-        if command not in (Command.SYNC, Command.GET_ID):
-            self.stop_preview()  # any change ends the preview
         with self._socket_lock:
             return self._send_command(command, data)
 
@@ -650,7 +668,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
 
     async def async_will_remove_from_hass(self):
         """Entry unloaded or entity removed: don't leave the preview thread running."""
-        self.stop_preview()
+        await self._async_stop_preview()
         await super().async_will_remove_from_hass()
 
     def __repr__(self):

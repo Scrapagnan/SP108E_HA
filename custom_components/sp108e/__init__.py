@@ -6,6 +6,7 @@ from functools import partial
 import logging
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -46,6 +47,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Initial SYNC so all entities have values from the start (else: setup retried)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = light
+    # Entities aren't removed on HA stop: end a running pixel preview explicitly
+    entry.async_on_unload(hass.bus.async_listen_once(
+        EVENT_HOMEASSISTANT_STOP, lambda _event: light.stop_preview()
+    ))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

@@ -77,10 +77,14 @@ def test_entry_setup_polls_through_coordinator(controller, monkeypatch):
     hass = FakeHass()
     hass.config_entries = type("CE", (), {"async_forward_entry_setups": staticmethod(
         lambda entry, platforms: asyncio.sleep(0))})()
-    entry = type("Entry", (), {"data": {"host": "192.0.2.1", "name": "Test"}, "options": {}})()
+    entry = type("Entry", (), {"data": {"host": "192.0.2.1", "name": "Test"}, "options": {},
+                               "async_on_unload": lambda self, unsub: None})()
     assert run(init_module.async_setup_entry(hass, entry))
     light = entry.runtime_data
     assert light.recorded_patterns == 3  # read by the coordinator's first refresh
+    light._preview_stop.clear()  # as if a preview ran: HA stop must end it
+    hass.bus.listeners["homeassistant_stop"](None)
+    assert light._preview_stop.is_set()
 
     for reply in (lambda c, d: (_ for _ in ()).throw(ConnectionError("offline")),
                   lambda c, d: b""):  # connected but empty answer
@@ -438,3 +442,54 @@ def test_show_pixels_invalid_is_validation_error(light, controller, preview_sock
     with pytest.raises(ServiceValidationError):
         run(light.async_show_pixels([[1, 2]]))
     assert preview_socket == [] and controller.sent == []
+
+
+def test_overlapping_show_pixels_leave_one_preview(light, preview_socket):
+    """Two calls at once: the first preview must not be orphaned (keeps running)."""
+    async def scenario():
+        # Durations only so a regression fails instead of hanging the test run
+        await light.async_show_pixels([[255, 0, 0]], duration=1)
+        await asyncio.sleep(0.05)
+        await asyncio.gather(light.async_show_pixels([[0, 255, 0]], duration=1),
+                             light.async_show_pixels([[0, 0, 255]], duration=1))
+        await asyncio.sleep(0.05)
+        await light.async_turn_off()
+        await asyncio.wait_for(light._preview_task, 1)
+        n = sum(len(c.sent) for c in preview_socket)
+        await asyncio.sleep(0.1)
+        return n
+
+    sent_at_stop = run(scenario())
+    assert sum(len(c.sent) for c in preview_socket) == sent_at_stop  # nothing left sending
+
+
+def test_command_queued_before_preview_does_not_stop_it(light, controller, preview_socket):
+    """Debounced brightness lands after show_pixels started: preview stays."""
+    async def scenario():
+        light._state.is_on = True
+        light._desired_state, light._desired_until = True, float("inf")
+        await light.async_turn_on(brightness=100)  # debounced, sent 0.2 s later
+        await light.async_show_pixels([[0, 0, 255]])
+        await asyncio.sleep(0.4)
+        assert Command.SET_BRIGHTNESS in controller.commands()
+        assert not light._preview_task.done()
+        light.stop_preview()
+        await light._preview_task
+
+    run(scenario())
+
+
+def test_entity_removal_waits_for_preview(light, controller, preview_socket):
+    async def scenario():
+        await light.async_show_pixels([[0, 0, 255]])
+        await asyncio.sleep(0.05)
+        await light.async_will_remove_from_hass()
+        assert light._preview_task.done()
+
+    run(scenario())
+    assert Command.SYNC not in controller.commands()  # no refresh after removal
+
+
+def test_show_pixels_overflow_is_validation_error(light):
+    with pytest.raises(ServiceValidationError):
+        run(light.async_show_pixels([[float("inf"), 0, 0]]))
