@@ -23,7 +23,7 @@ from homeassistant.components.light import (
     LightEntityFeature,
     LightEntity,
 )
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 import homeassistant.util.color as color_util
 
@@ -48,6 +48,7 @@ PREVIEW_WARN_FAILURES = 5  # failed (re)connections in a row before a warning
 # 300 preview-format rows, played back at the Effect Speed; the controller holds 12
 RECORD_ROWS = 300
 MAX_RECORDS = 12
+SYNC_REPLY_LEN = 17
 
 
 class WifiLedShopLight(CoordinatorEntity, LightEntity):
@@ -539,24 +540,45 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         frames = self._frames(pixels, scroll)
         # Spread the frames over the fixed row count: one loop, no jump at the end
         rows = [frames[i * len(frames) // RECORD_ROWS] for i in range(RECORD_ROWS)]
-        count = await self._async_custom_command(self._record_custom, rows)
-        self._custom_effect = f"Custom Effect {count}"
+
+        def recorded(count):
+            # The controller plays the new effect (SYNC: CUSTOM_MODE); also beats a held preset
+            self._custom_effect = self._desired_effect = f"Custom Effect {count}"
+
+        await self._async_custom_command(self._record_custom, rows, recorded)
 
     async def async_delete_custom_effect(self, slot):
         """Delete custom effect slot (1-based); the ones after it move down."""
         recorded = self._state.recorded_patterns or 0
         if not 1 <= slot <= recorded:
             raise ServiceValidationError(f"Slot must be 1-{recorded} ({recorded} recorded)")
-        await self._async_custom_command(self._delete_custom, slot)
 
-    async def _async_custom_command(self, func, arg):
+        def deleted(_):
+            # The effect we report may have moved down a slot, or be gone
+            if self._custom_effect in CUSTOM_EFFECTS:
+                current = int(self._custom_effect.rsplit(" ", 1)[1])
+                if current == slot:
+                    self._custom_effect = None
+                elif current > slot:
+                    self._custom_effect = f"Custom Effect {current - 1}"
+
+        await self._async_custom_command(self._delete_custom, slot, deleted)
+
+    async def _async_custom_command(self, func, arg, on_success):
         """Run a custom effect write, then SYNC so the recorded count updates."""
-        await self._async_stop_preview()  # its socket would break the exchange
-        async with self._command_lock:
-            result = await self._hass.async_add_executor_job(func, arg)
-        await self.async_update()
-        self.coordinator.async_update_listeners()
-        return result
+        # Held throughout: a preview started meanwhile would open a socket mid-exchange
+        async with self._preview_lock:
+            await self._async_stop_preview()
+            try:
+                async with self._command_lock:
+                    result = await self._hass.async_add_executor_job(func, arg)
+                on_success(result)
+            except OSError as e:  # ConnectionError, timeouts
+                raise HomeAssistantError(f"Custom effect command to {self._ip} failed: {e}") from e
+            finally:
+                # Also after a failure: a partial write may still have changed the count
+                await self.async_update()
+                self.coordinator.async_update_listeners()
 
     def _record_custom(self, rows):
         """CUSTOM_RECORD, the rows, then GET_RECORD_NUM on one connection; returns the count."""
@@ -751,7 +773,9 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             response = await self._hass.async_add_executor_job(
                 self.send_command, Command.SYNC, []
             )
-            if not response:  # connected but no answer: entities go unavailable
+            # No answer, or b"1" while the controller still waits for record rows
+            # (tested: ~5 s after an interrupted record): entities go unavailable
+            if not response or len(response) < SYNC_REPLY_LEN:
                 raise ConnectionError(f"Empty SYNC reply from {self._ip}")
             # Update state from device
             self._state.update_from_sync(bytearray(response))

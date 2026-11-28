@@ -639,7 +639,6 @@ def test_record_custom_effect(light, controller, custom_socket):
     frames = light._frames([[255, 0, 0]] * 2, True)
     assert rows[0] == frames[0] and rows[-1] == frames[-1]
     assert set(rows) == set(frames)
-    assert light._custom_effect == "Custom Effect 4"
     assert light.recorded_patterns == 4  # SYNC after the write
     assert Command.SYNC in controller.commands()
 
@@ -675,10 +674,35 @@ def test_delete_out_of_range_sends_nothing(light, custom_socket, slot):
     assert custom_socket.sent == []
 
 
-def test_custom_command_bad_ack_raises(light, custom_socket):
+def test_custom_command_bad_ack_raises_and_still_syncs(light, controller, custom_socket):
     custom_socket.ack = b"0"
-    with pytest.raises(ConnectionError):
+    with pytest.raises(light_module.HomeAssistantError):
         run(light.async_delete_custom_effect(1))
+    assert Command.SYNC in controller.commands()  # a partial write may change the count
+
+
+def test_record_reports_new_effect_over_held_preset(light, controller, custom_socket):
+    light.set_effect("Rainbow")  # desired preset still held
+    controller.sync[2] = 0xDB  # after a record the controller plays it (tested)
+    run(light.async_record_custom_effect([[255, 0, 0]]))
+    assert light.effect == "Custom Effect 4"
+
+
+@pytest.mark.parametrize("current, slot, after", [
+    ("Custom Effect 3", 1, "Custom Effect 2"),  # moved down
+    ("Custom Effect 2", 2, None),  # deleted
+    ("Custom Effect 1", 3, "Custom Effect 1"),  # before it: unchanged
+])
+def test_delete_updates_current_custom_effect(light, custom_socket, current, slot, after):
+    light._custom_effect = current
+    run(light.async_delete_custom_effect(slot))
+    assert light._custom_effect == after
+
+
+def test_short_sync_reply_is_connection_error(light, controller):
+    controller.sync = bytearray(b"1")  # controller still waiting for record rows
+    with pytest.raises(ConnectionError):
+        run(light.async_sync())
 
 
 def test_record_stops_preview(light, custom_socket, monkeypatch):

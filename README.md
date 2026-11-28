@@ -29,7 +29,8 @@
 * `sp108e.record_custom_effect` / `sp108e.delete_custom_effect` services: manage the custom effects
   without the LED Shop app. Recording stores `pixels` (same format as `show_pixels`) as the next
   Custom Effect, up to 12; with `scroll: true` it moves once around the strip and loops seamlessly,
-  at the Effect Speed. Deleting a `slot` moves the effects after it down one place.
+  at the Effect Speed (an effect is always 300 steps: on shorter strips some LED steps last two).
+  Deleting a `slot` moves the effects after it down one place.
   ```yaml
   action: sp108e.record_custom_effect
   target:
