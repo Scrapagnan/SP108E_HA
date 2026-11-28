@@ -4,7 +4,9 @@ import socket
 
 import pytest
 
-from conftest import REAL_SYNC, constants, light_module, number_module, select_module
+from conftest import (
+    REAL_SYNC, constants, light_module, number_module, select_module, sensor_module,
+)
 
 Command = constants.Command
 ServiceValidationError = light_module.ServiceValidationError
@@ -42,6 +44,16 @@ def test_sync_parsing(light):
     assert light.ic_type == 0x03
     assert (light.leds_per_segment, light.segments) == (174, 1)  # big-endian in SYNC
     assert light.unique_id == "\x00SP108E_TEST"
+    assert light.recorded_patterns == 3  # byte 14
+
+
+def test_recorded_patterns_sensor(light):
+    sensor = sensor_module.Sp108eRecordedPatternsSensor(light)
+    assert sensor.native_value == 3
+    assert sensor._attr_entity_category == sensor_module.EntityCategory.DIAGNOSTIC
+    assert sensor.unique_id == f"{light.unique_id}_recorded_patterns"
+    light._state.update_from_sync(bytearray(REAL_SYNC[:14] + bytes([5]) + REAL_SYNC[15:]))
+    assert sensor.native_value == 5  # follows each SYNC poll
 
 
 # --- DEMO (auto mode) ---------------------------------------------------------

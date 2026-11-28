@@ -63,6 +63,7 @@ _module(
     LightEntity=_Entity,
 )
 _module("homeassistant.components.select", SelectEntity=_Entity)
+_module("homeassistant.components.sensor", SensorEntity=_Entity)
 _module("homeassistant.components.number", NumberEntity=_Entity,
         NumberMode=types.SimpleNamespace(BOX="box", SLIDER="slider"))
 _module("homeassistant.helpers.entity",
@@ -83,8 +84,10 @@ constants = importlib.import_module("sp108e.pyledshop.constants")
 light_module = importlib.import_module("sp108e.pyledshop.WifiLedShopLight")
 select_module = importlib.import_module("sp108e.select")
 number_module = importlib.import_module("sp108e.number")
+sensor_module = importlib.import_module("sp108e.sensor")
 
-# Real SYNC reply from an SP108E: off, mode 0xFA, GRB, 174 LEDs x 1 segment, WS2811
+# Real SYNC reply from an SP108E: off, mode 0xFA, GRB, 174 LEDs x 1 segment, WS2811,
+# 3 recorded patterns
 REAL_SYNC = bytes.fromhex("3800fa5c020200ae0001ffffff03030083")
 
 

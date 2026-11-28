@@ -7,7 +7,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 
 from .pyledshop import WifiLedShopLight
 
-PLATFORMS: list[str] = ["light", "number", "select"]
+PLATFORMS: list[str] = ["light", "number", "select", "sensor"]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

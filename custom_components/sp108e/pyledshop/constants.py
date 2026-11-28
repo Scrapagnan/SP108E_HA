@@ -50,6 +50,7 @@ class StatePosition(IntEnum):
   IC_TYPE = 13
   LEDS_PER_SEGMENT = 6  # 2 bytes, big-endian (but written little-endian)
   SEGMENTS = 8  # 2 bytes, big-endian (but written as 1 byte)
+  RECORDED_PATTERNS = 14  # custom patterns recorded with the phone app
 
 class MonoEffect(IntEnum):
   """

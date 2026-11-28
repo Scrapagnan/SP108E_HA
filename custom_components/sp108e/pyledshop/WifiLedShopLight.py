@@ -640,6 +640,10 @@ class WifiLedShopLight(LightEntity):
         return self._state.segments
 
     @property
+    def recorded_patterns(self):
+        return self._state.recorded_patterns
+
+    @property
     def device_info(self):
         return {
             "identifiers": {("wifi-led-strip-controller", self._attr_unique_id)},
