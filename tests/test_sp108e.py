@@ -301,7 +301,7 @@ def test_demo_with_rgbw_rejected(light, controller):
 # --- Custom effects 1-12 --------------------------------------------------------
 
 def test_custom_effect(light, controller):
-    assert light.effect_list[-1] == "Custom Effect 12"
+    assert light.effect_list[-1] == "Custom Effect 3"  # only the 3 recorded (REAL_SYNC)
     light.set_effect("Custom Effect 3")
     assert controller.sent == [(Command.SET_CUSTOM, [3])]
     assert light.effect == "Custom Effect 3"
@@ -313,6 +313,16 @@ def test_custom_effect(light, controller):
     assert light.effect == "Rainbow"
     light._state.mode = 0xDB
     assert light.effect is None  # custom forgotten once another effect was set
+
+
+def test_unrecorded_custom_effect_refused(light, controller):
+    # Slot 5 doesn't exist (3 recorded): the controller would show plain white
+    with pytest.raises(ServiceValidationError):
+        run(light.async_turn_on(effect="Custom Effect 5"))
+    assert controller.sent == []
+    light._custom_effect = "Custom Effect 5"  # e.g. deleted from elsewhere
+    light._state.mode = 0xDB
+    assert light.effect is None
 
 
 def test_custom_mode_not_mistaken_for_preset(light):
@@ -594,3 +604,125 @@ def test_preview_offline_makes_poll_fail(light, controller, monkeypatch):
 
     run(scenario())
     assert controller.sent == []  # still no SYNC while the preview ran
+
+
+# --- Custom effect record / delete (protocol from the LED Shop app, tested) ---
+
+class FakeCustomSocket:
+    """One connection for record/delete: acks each packet, GET_RECORD_NUM -> count."""
+
+    def __init__(self, count=4, ack=b"1"):
+        self.sent, self.count, self.ack = [], count, ack
+
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def setsockopt(self, *a): pass
+    def sendall(self, data): self.sent.append(bytes(data))
+
+    def recv(self, n):
+        if self.sent[-1][4] == Command.GET_RECORD_NUM:
+            return bytes([self.count])
+        return self.ack
+
+
+@pytest.fixture
+def custom_socket(light, controller, monkeypatch):
+    sock = FakeCustomSocket()
+    monkeypatch.setattr(light_module.socket, "create_connection", lambda addr, timeout: sock)
+    return sock
+
+
+def packet(command, data=0):
+    return bytes([0x38, data, 0, 0, command, 0x83])
+
+
+def test_record_custom_effect(light, controller, custom_socket):
+    controller.sync[14] = 4  # the controller now reports the new effect
+    # Appended after the 3 recorded: the response tells where
+    assert run(light.async_record_custom_effect([[255, 0, 0]] * 2, scroll=True)) == {"slot": 4}
+    sent = custom_socket.sent
+    assert sent[0] == packet(Command.CUSTOM_RECORD)
+    assert sent[-1] == packet(Command.GET_RECORD_NUM)
+    rows = sent[1:-1]
+    assert len(rows) == light_module.RECORD_ROWS
+    assert all(len(r) == 900 for r in rows)
+    # One loop around the 174-LED strip: starts and ends next to the first frame
+    frames = light._frames([[255, 0, 0]] * 2, True)
+    assert rows[0] == frames[0] and rows[-1] == frames[-1]
+    assert set(rows) == set(frames)
+    assert light.recorded_patterns == 4  # SYNC after the write
+    assert Command.SYNC in controller.commands()
+
+
+def test_record_static_pattern(light, custom_socket):
+    run(light.async_record_custom_effect([[0, 0, 255]]))
+    rows = custom_socket.sent[1:-1]
+    assert set(rows) == {light._frames([[0, 0, 255]], False)[0]}
+
+
+def test_record_refused_when_full(light, custom_socket):
+    light._state.recorded_patterns = light_module.MAX_RECORDS
+    with pytest.raises(ServiceValidationError):
+        run(light.async_record_custom_effect([[255, 0, 0]]))
+    assert custom_socket.sent == []
+
+
+def test_record_invalid_pixels_sends_nothing(light, custom_socket):
+    with pytest.raises(ServiceValidationError):
+        run(light.async_record_custom_effect([[1, 2]]))
+    assert custom_socket.sent == []
+
+
+def test_delete_custom_effect(light, custom_socket):
+    run(light.async_delete_custom_effect(3))
+    assert custom_socket.sent == [packet(Command.CUSTOM_DELETE, 3)]
+
+
+@pytest.mark.parametrize("slot", [0, 4])  # REAL_SYNC: 3 recorded
+def test_delete_out_of_range_sends_nothing(light, custom_socket, slot):
+    with pytest.raises(ServiceValidationError):
+        run(light.async_delete_custom_effect(slot))
+    assert custom_socket.sent == []
+
+
+def test_custom_command_bad_ack_raises_and_still_syncs(light, controller, custom_socket):
+    custom_socket.ack = b"0"
+    with pytest.raises(light_module.HomeAssistantError):
+        run(light.async_delete_custom_effect(1))
+    assert Command.SYNC in controller.commands()  # a partial write may change the count
+
+
+def test_record_reports_new_effect_over_held_preset(light, controller, custom_socket):
+    light.set_effect("Rainbow")  # desired preset still held
+    controller.sync[2] = 0xDB  # after a record the controller plays it (tested)
+    controller.sync[14] = 4  # and counts it
+    run(light.async_record_custom_effect([[255, 0, 0]]))
+    assert light.effect == "Custom Effect 4"
+
+
+@pytest.mark.parametrize("current, slot, after", [
+    ("Custom Effect 3", 1, "Custom Effect 2"),  # moved down
+    ("Custom Effect 2", 2, None),  # deleted
+    ("Custom Effect 1", 3, "Custom Effect 1"),  # before it: unchanged
+])
+def test_delete_updates_current_custom_effect(light, custom_socket, current, slot, after):
+    light._custom_effect = current
+    run(light.async_delete_custom_effect(slot))
+    assert light._custom_effect == after
+
+
+def test_short_sync_reply_is_connection_error(light, controller):
+    controller.sync = bytearray(b"1")  # controller still waiting for record rows
+    with pytest.raises(ConnectionError):
+        run(light.async_sync())
+
+
+def test_record_stops_preview(light, custom_socket, monkeypatch):
+    monkeypatch.setattr(light_module, "PREVIEW_FRAME_INTERVAL", 0.01)
+
+    async def scenario():
+        await light.async_show_pixels([[0, 0, 255]])  # until stopped
+        await light.async_record_custom_effect([[255, 0, 0]])
+        assert light._preview_stop.is_set() and light._preview_task.done()
+
+    run(scenario())

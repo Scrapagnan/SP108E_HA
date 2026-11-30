@@ -29,6 +29,9 @@ class Command(IntEnum):
   SET_IC_TYPE = 0x1C
   SET_COLOR_ORDER = 0x3C
   CUSTOM_PREVIEW = 0x24  # own handshake: WifiLedShopLight.async_show_pixels
+  CUSTOM_RECORD = 0x4C  # own handshake: WifiLedShopLight._record_custom
+  CUSTOM_DELETE = 0x07  # data: slot 1-12, replies b"1"
+  GET_RECORD_NUM = 0x20  # replies one byte: recorded custom effects
   AUTO_MODE = 0x06  # cycles through the preset effects by itself
   SYNC = 0x10
   GET_ID = 0x77

@@ -53,6 +53,30 @@
           "description": "Laufgeschwindigkeit in LEDs pro Sekunde (max. 20: schneller kann den Controller aufhängen)."
         }
       }
+    },
+    "record_custom_effect": {
+      "name": "Eigenen Effekt aufnehmen",
+      "description": "Speichert die Pixel als neuen eigenen Effekt im Controller, wie die LED-Shop-App. Er kommt immer auf den nächsten freien Platz (aufgenommene Effekte + 1, bis zu 12): die Antwort nennt den Platz. Der Controller spielt ihn sofort ab; die Effektgeschwindigkeit bestimmt das Tempo.",
+      "fields": {
+        "pixels": {
+          "name": "Pixel",
+          "description": "Liste von [r, g, b] Farben, ab der ersten LED. LEDs nach dem Ende der Liste bleiben aus."
+        },
+        "scroll": {
+          "name": "Laufen lassen",
+          "description": "Bewegt die Pixel während des Effekts einmal über den Streifen, sodass er nahtlos wiederholt wird."
+        }
+      }
+    },
+    "delete_custom_effect": {
+      "name": "Eigenen Effekt löschen",
+      "description": "Löscht einen aufgenommenen eigenen Effekt aus dem Controller. Die folgenden Effekte rücken einen Platz nach vorne.",
+      "fields": {
+        "slot": {
+          "name": "Platz",
+          "description": "Nummer des zu löschenden eigenen Effekts (1 = Custom Effect 1)."
+        }
+      }
     }
   }
 }

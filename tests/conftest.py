@@ -115,6 +115,7 @@ _module("homeassistant.config_entries", ConfigEntry=object)
 _module("homeassistant.core", HomeAssistant=object)
 _module("homeassistant.const", EVENT_HOMEASSISTANT_STOP="homeassistant_stop")
 _module("homeassistant.exceptions", ServiceValidationError=_ServiceValidationError,
+        HomeAssistantError=type("HomeAssistantError", (Exception,), {}),
         ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}))
 _module("homeassistant.util.color",
         color_hs_to_RGB=lambda h, s: (255, 0, 0),

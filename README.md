@@ -26,6 +26,20 @@
   ```
   With `scroll: true` the pixels move along the strip (re-entering at the start) at `speed` LEDs per second,
   1–20 (default 20). Faster is refused: after a 30 fps test the controller hung until power-cycled.
+* `sp108e.record_custom_effect` / `sp108e.delete_custom_effect` services: manage the custom effects
+  without the LED Shop app. Recording stores `pixels` (same format as `show_pixels`) as the next
+  Custom Effect, up to 12: the controller always appends it (slot = recorded effects + 1), and the
+  action's response gives the slot (`response_variable` in scripts); with `scroll: true` it moves once around the strip and loops seamlessly,
+  at the Effect Speed (an effect is always 300 steps: on shorter strips some LED steps last two).
+  Deleting a `slot` moves the effects after it down one place.
+  ```yaml
+  action: sp108e.record_custom_effect
+  target:
+    entity_id: light.led_strip
+  data:
+    pixels: [[255, 0, 0], [255, 128, 0], [255, 255, 0]]
+    scroll: true
+  ```
 * Auto change to solid color when color is selected
 * Default effect and speed configurable via the UI
 * Multiple controllers supported (one per IP)
