@@ -1,7 +1,7 @@
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -35,7 +35,8 @@ async def async_setup_entry(
         "show_pixels", SHOW_PIXELS_SCHEMA, "async_show_pixels"
     )
     platform.async_register_entity_service(
-        "record_custom_effect", RECORD_CUSTOM_EFFECT_SCHEMA, "async_record_custom_effect"
+        "record_custom_effect", RECORD_CUSTOM_EFFECT_SCHEMA, "async_record_custom_effect",
+        supports_response=SupportsResponse.OPTIONAL,  # {"slot": n}: where it was stored
     )
     platform.async_register_entity_service(
         "delete_custom_effect", DELETE_CUSTOM_EFFECT_SCHEMA, "async_delete_custom_effect"

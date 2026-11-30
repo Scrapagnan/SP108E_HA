@@ -628,7 +628,8 @@ def packet(command, data=0):
 
 def test_record_custom_effect(light, controller, custom_socket):
     controller.sync[14] = 4  # the controller now reports the new effect
-    run(light.async_record_custom_effect([[255, 0, 0]] * 2, scroll=True))
+    # Appended after the 3 recorded: the response tells where
+    assert run(light.async_record_custom_effect([[255, 0, 0]] * 2, scroll=True)) == {"slot": 4}
     sent = custom_socket.sent
     assert sent[0] == packet(Command.CUSTOM_RECORD)
     assert sent[-1] == packet(Command.GET_RECORD_NUM)

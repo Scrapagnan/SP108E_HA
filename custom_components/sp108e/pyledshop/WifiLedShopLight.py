@@ -532,6 +532,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
     async def async_record_custom_effect(self, pixels, scroll=False):
         """Store [r, g, b] pixels as a new custom effect (the controller plays it).
 
+        The controller always appends it (slot = recorded + 1); returns {"slot": n}.
         scroll: the pattern goes once around the strip over the recording, so it
         loops seamlessly; the Effect Speed sets how fast.
         """
@@ -545,7 +546,8 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
             # The controller plays the new effect (SYNC: CUSTOM_MODE); also beats a held preset
             self._custom_effect = self._desired_effect = f"Custom Effect {count}"
 
-        await self._async_custom_command(self._record_custom, rows, recorded)
+        count = await self._async_custom_command(self._record_custom, rows, recorded)
+        return {"slot": count}
 
     async def async_delete_custom_effect(self, slot):
         """Delete custom effect slot (1-based); the ones after it move down."""
@@ -573,6 +575,7 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
                 async with self._command_lock:
                     result = await self._hass.async_add_executor_job(func, arg)
                 on_success(result)
+                return result
             except OSError as e:  # ConnectionError, timeouts
                 raise HomeAssistantError(f"Custom effect command to {self._ip} failed: {e}") from e
             finally:

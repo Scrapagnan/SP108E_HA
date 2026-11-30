@@ -58,7 +58,7 @@
     },
     "record_custom_effect": {
       "name": "Record custom effect",
-      "description": "Stores the pixels as a new custom effect on the controller (up to 12), like the LED Shop app. The controller plays it right away; the Effect Speed sets how fast it runs.",
+      "description": "Stores the pixels as a new custom effect on the controller, like the LED Shop app. It always goes in the next free slot (recorded effects + 1, up to 12): the response gives the slot. The controller plays it right away; the Effect Speed sets how fast it runs.",
       "fields": {
         "pixels": {
           "name": "Pixels",

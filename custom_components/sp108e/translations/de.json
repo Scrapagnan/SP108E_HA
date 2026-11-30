@@ -56,7 +56,7 @@
     },
     "record_custom_effect": {
       "name": "Eigenen Effekt aufnehmen",
-      "description": "Speichert die Pixel als neuen eigenen Effekt im Controller (bis zu 12), wie die LED-Shop-App. Der Controller spielt ihn sofort ab; die Effektgeschwindigkeit bestimmt das Tempo.",
+      "description": "Speichert die Pixel als neuen eigenen Effekt im Controller, wie die LED-Shop-App. Er kommt immer auf den nächsten freien Platz (aufgenommene Effekte + 1, bis zu 12): die Antwort nennt den Platz. Der Controller spielt ihn sofort ab; die Effektgeschwindigkeit bestimmt das Tempo.",
       "fields": {
         "pixels": {
           "name": "Pixel",
