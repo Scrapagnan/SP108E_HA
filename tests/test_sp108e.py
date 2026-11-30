@@ -301,7 +301,7 @@ def test_demo_with_rgbw_rejected(light, controller):
 # --- Custom effects 1-12 --------------------------------------------------------
 
 def test_custom_effect(light, controller):
-    assert light.effect_list[-1] == "Custom Effect 12"
+    assert light.effect_list[-1] == "Custom Effect 3"  # only the 3 recorded (REAL_SYNC)
     light.set_effect("Custom Effect 3")
     assert controller.sent == [(Command.SET_CUSTOM, [3])]
     assert light.effect == "Custom Effect 3"
@@ -313,6 +313,16 @@ def test_custom_effect(light, controller):
     assert light.effect == "Rainbow"
     light._state.mode = 0xDB
     assert light.effect is None  # custom forgotten once another effect was set
+
+
+def test_unrecorded_custom_effect_refused(light, controller):
+    # Slot 5 doesn't exist (3 recorded): the controller would show plain white
+    with pytest.raises(ServiceValidationError):
+        run(light.async_turn_on(effect="Custom Effect 5"))
+    assert controller.sent == []
+    light._custom_effect = "Custom Effect 5"  # e.g. deleted from elsewhere
+    light._state.mode = 0xDB
+    assert light.effect is None
 
 
 def test_custom_mode_not_mistaken_for_preset(light):
@@ -685,6 +695,7 @@ def test_custom_command_bad_ack_raises_and_still_syncs(light, controller, custom
 def test_record_reports_new_effect_over_held_preset(light, controller, custom_socket):
     light.set_effect("Rainbow")  # desired preset still held
     controller.sync[2] = 0xDB  # after a record the controller plays it (tested)
+    controller.sync[14] = 4  # and counts it
     run(light.async_record_custom_effect([[255, 0, 0]]))
     assert light.effect == "Custom Effect 4"
 

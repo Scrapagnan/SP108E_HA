@@ -3,7 +3,7 @@ import logging
 import asyncio
 import threading
 from time import sleep, monotonic
-from .effects import ALL_EFFECTS, CUSTOM_EFFECTS, CUSTOM_MODE, DEMO_EFFECT, EFFECT_NAMES
+from .effects import ALL_EFFECTS, CUSTOM_EFFECTS, CUSTOM_MODE, DEMO_EFFECT
 from .constants import (
     Command, CommandFlag, MAX_LEDS_PER_SEGMENT, MAX_SEGMENTS, MAX_TOTAL_LEDS, RGBW_IC_TYPES,
 )
@@ -236,7 +236,14 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         self.stop_preview()
 
         # DEMO cycles the presets with their own colors: a color makes no sense
-        if kwargs.get(ATTR_EFFECT) == DEMO_EFFECT and (
+        effect = kwargs.get(ATTR_EFFECT)
+        if effect in CUSTOM_EFFECTS and effect not in self.effect_list:
+            # The controller would show plain white and HA would report the empty slot
+            recorded = self._state.recorded_patterns or 0
+            raise ServiceValidationError(
+                f"{effect} is not recorded ({recorded} custom effects recorded)"
+            )
+        if effect == DEMO_EFFECT and (
             "rgb_color" in kwargs or ATTR_HS_COLOR in kwargs or ATTR_RGBW_COLOR in kwargs
         ):
             raise ServiceValidationError(
@@ -858,14 +865,15 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
 
     @property
     def effect_list(self):
-        return EFFECT_NAMES
+        # Only the recorded custom effects: the others don't exist on the controller
+        return [*ALL_EFFECTS, *list(CUSTOM_EFFECTS)[: self._state.recorded_patterns or 0]]
 
     @property
     def effect(self):
         known = next((k for k, v in ALL_EFFECTS.items() if v == self._state.mode), None)
         if known is None and self._state.mode == CUSTOM_MODE:
             # SYNC says "a custom effect" but not which: the last one we set
-            return self._custom_effect
+            return self._custom_effect if self._custom_effect in self.effect_list else None
         return known
 
     @property
