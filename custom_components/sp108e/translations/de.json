@@ -65,6 +65,10 @@
         "scroll": {
           "name": "Laufen lassen",
           "description": "Bewegt die Pixel während des Effekts einmal über den Streifen, sodass er nahtlos wiederholt wird."
+        },
+        "bounce": {
+          "name": "Hin und zurück",
+          "description": "Schiebt die Pixel zum Anfang des Streifens und zurück an ihre Stelle, einmal pro Durchlauf. Nicht zusammen mit Laufen lassen."
         }
       }
     },

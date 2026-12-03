@@ -43,6 +43,10 @@ record_custom_effect:
       default: false
       selector:
         boolean:
+    bounce:
+      default: false
+      selector:
+        boolean:
 
 delete_custom_effect:
   target:

@@ -31,6 +31,8 @@
   Custom Effect, up to 12: the controller always appends it (slot = recorded effects + 1), and the
   action's response gives the slot (`response_variable` in scripts); with `scroll: true` it moves once around the strip and loops seamlessly,
   at the Effect Speed (an effect is always 300 steps: on shorter strips some LED steps last two).
+  With `bounce: true` the pattern slides to the start of the strip and back to where it is, once per loop
+  (e.g. 5 lit LEDs at the end of the strip: end → start → end).
   Deleting a `slot` moves the effects after it down one place.
   ```yaml
   action: sp108e.record_custom_effect

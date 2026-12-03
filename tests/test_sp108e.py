@@ -726,3 +726,22 @@ def test_record_stops_preview(light, custom_socket, monkeypatch):
         assert light._preview_stop.is_set() and light._preview_task.done()
 
     run(scenario())
+
+
+def test_record_bounce_goes_to_start_and_back(light, custom_socket):
+    white, off = [255, 255, 255], [0, 0, 0]
+    pixels = [off] * 169 + [white] * 5  # last 5 of the 174 LEDs
+    frames = light._frames(pixels, False, bounce=True)
+    assert len(frames) == 2 * 169  # 169 steps to the start, 169 back (no repeated end frame)
+    assert frames[0] == light._frames(pixels, False)[0]  # starts where the pattern is
+    assert frames[169] == light._frames([white] * 5, False)[0]  # at the start
+    assert frames[-1] == light._frames([off] * 168 + [white] * 5, False)[0]  # one step before looping
+    run(light.async_record_custom_effect(pixels, bounce=True))
+    rows = custom_socket.sent[1:-1]
+    assert rows[0] == frames[0] and len(rows) == light_module.RECORD_ROWS
+
+
+def test_record_scroll_and_bounce_refused(light, custom_socket):
+    with pytest.raises(ServiceValidationError):
+        run(light.async_record_custom_effect([[255, 0, 0]], scroll=True, bounce=True))
+    assert custom_socket.sent == []

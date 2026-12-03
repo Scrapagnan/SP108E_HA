@@ -67,6 +67,10 @@
         "scroll": {
           "name": "Scroll",
           "description": "Move the pixels once around the strip during the effect, so it loops seamlessly."
+        },
+        "bounce": {
+          "name": "Bounce",
+          "description": "Slide the pixels to the start of the strip and back to where they are, once per loop. Not together with Scroll."
         }
       }
     },

@@ -14,7 +14,7 @@ SHOW_PIXELS_SCHEMA = {
 }
 RECORD_CUSTOM_EFFECT_SCHEMA = {
     vol.Required("pixels"): list,
-    vol.Optional("scroll"): bool,
+    vol.Optional("scroll"): bool,    vol.Optional("bounce"): bool,
 }
 # Upper bound checked by WifiLedShopLight.async_delete_custom_effect (recorded count)
 DELETE_CUSTOM_EFFECT_SCHEMA = {

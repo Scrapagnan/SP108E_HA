@@ -524,10 +524,19 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
                 self._async_preview(frames, interval, stop, deadline), "sp108e preview"
             )
 
-    def _frames(self, pixels, scroll):
-        """Preview frames for [r, g, b] pixels: one, or one per LED step when scrolling."""
+    def _frames(self, pixels, scroll, bounce=False):
+        """Preview frames for [r, g, b] pixels: one, or one per LED step when moving.
+
+        bounce: the pattern slides to the start of the strip and back to where it is.
+        """
         leds = self._state.leds_per_segment or 1
         try:
+            if bounce:
+                strip = (list(pixels) + [[0, 0, 0]] * leds)[:leds]
+                first = next((i for i, rgb in enumerate(strip) if any(rgb)), 0)
+                # 0..first then back to 1: the loop restarts at 0 without a repeated frame
+                shifts = [*range(first + 1), *range(first - 1, 0, -1)]
+                return [preview_frame(strip[k:] + [[0, 0, 0]] * k, leds) for k in shifts]
             if scroll:
                 # Pad to the strip so the pattern wraps around it, LEDs after it off
                 ring = (list(pixels) + [[0, 0, 0]] * leds)[:leds]
@@ -536,16 +545,19 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
         except (TypeError, ValueError, OverflowError) as e:
             raise ServiceValidationError(str(e)) from e
 
-    async def async_record_custom_effect(self, pixels, scroll=False):
+    async def async_record_custom_effect(self, pixels, scroll=False, bounce=False):
         """Store [r, g, b] pixels as a new custom effect (the controller plays it).
 
         The controller always appends it (slot = recorded + 1); returns {"slot": n}.
         scroll: the pattern goes once around the strip over the recording, so it
         loops seamlessly; the Effect Speed sets how fast.
+        bounce: the pattern slides to the start of the strip and back, once per loop.
         """
+        if scroll and bounce:
+            raise ServiceValidationError("Use either scroll or bounce, not both")
         if (self._state.recorded_patterns or 0) >= MAX_RECORDS:
             raise ServiceValidationError(f"All {MAX_RECORDS} custom effect slots are used")
-        frames = self._frames(pixels, scroll)
+        frames = self._frames(pixels, scroll, bounce)
         # Spread the frames over the fixed row count: one loop, no jump at the end
         rows = [frames[i * len(frames) // RECORD_ROWS] for i in range(RECORD_ROWS)]
 
