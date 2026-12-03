@@ -6,6 +6,7 @@ from time import sleep, monotonic
 from .effects import ALL_EFFECTS, CUSTOM_EFFECTS, CUSTOM_MODE, DEMO_EFFECT
 from .constants import (
     Command, CommandFlag, MAX_LEDS_PER_SEGMENT, MAX_SEGMENTS, MAX_TOTAL_LEDS, RGBW_IC_TYPES,
+    StatePosition,
 )
 from .utils import clamp, preview_frame
 from .WifiLedShopLightState import WifiLedShopLightState
@@ -148,6 +149,16 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
     def set_speed(self, speed=0):
         speed = clamp(speed)
         self.send_command(Command.SET_SPEED, [speed])
+        # Tested: the controller now and then drops it (SYNC right after still had
+        # the old speed). SYNC reports the speed, so check and resend once.
+        try:
+            response = self.send_command(Command.SYNC, [])
+            if response and response[StatePosition.SPEED] != speed:
+                _LOGGER.debug("Speed %s not applied (got %s); resending", speed,
+                              response[StatePosition.SPEED])
+                self.send_command(Command.SET_SPEED, [speed])
+        except (OSError, IndexError) as e:
+            _LOGGER.debug("Speed verification failed: %s", e)
         # Optimistic update so the Effect Speed number entity reflects it immediately
         self._state.speed = speed
 
@@ -184,6 +195,10 @@ class WifiLedShopLight(CoordinatorEntity, LightEntity):
 
     def set_custom(self, custom):
         custom = clamp(custom, 1, 12)
+        # Tested: with the strip on, a single SET_CUSTOM is often ignored (only the
+        # brightness changed) and SYNC doesn't tell the slot: always send it twice
+        self.send_command(Command.SET_CUSTOM, [custom])
+        sleep(0.12)
         self.send_command(Command.SET_CUSTOM, [custom])
         self._state.mode = CUSTOM_MODE
 

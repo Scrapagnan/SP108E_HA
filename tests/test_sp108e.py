@@ -303,7 +303,8 @@ def test_demo_with_rgbw_rejected(light, controller):
 def test_custom_effect(light, controller):
     assert light.effect_list[-1] == "Custom Effect 3"  # only the 3 recorded (REAL_SYNC)
     light.set_effect("Custom Effect 3")
-    assert controller.sent == [(Command.SET_CUSTOM, [3])]
+    # Twice: with the strip on the controller often ignores a single one (tested)
+    assert controller.sent == [(Command.SET_CUSTOM, [3])] * 2
     assert light.effect == "Custom Effect 3"
     light._state.mode = 0xFA  # unknown mode (REAL_SYNC): not a custom effect
     assert light.effect is None
@@ -745,3 +746,14 @@ def test_record_scroll_and_bounce_refused(light, custom_socket):
     with pytest.raises(ServiceValidationError):
         run(light.async_record_custom_effect([[255, 0, 0]], scroll=True, bounce=True))
     assert custom_socket.sent == []
+
+
+def test_dropped_speed_is_resent(light, controller):
+    controller.drop_speed = True  # the controller loses the first SET_SPEED (seen on hardware)
+    light.set_speed(255)
+    assert controller.sent == [
+        (Command.SET_SPEED, [255]), (Command.SYNC, []), (Command.SET_SPEED, [255])
+    ]
+    controller.sent.clear()
+    light.set_speed(100)  # applied: checked, not resent
+    assert controller.sent == [(Command.SET_SPEED, [100]), (Command.SYNC, [])]

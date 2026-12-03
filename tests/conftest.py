@@ -150,6 +150,7 @@ class FakeController:
     def __init__(self):
         self.sync = bytearray(REAL_SYNC)
         self.sent = []  # (command, data) in order
+        self.drop_speed = False  # True: the next SET_SPEED is lost, like on hardware
 
     def __call__(self, command, data):  # instance attribute on the class: not bound
         self.sent.append((command, list(data)))
@@ -159,6 +160,9 @@ class FakeController:
             return bytes(self.sync)
         if command == constants.Command.TOGGLE:
             self.sync[1] ^= 1
+        if command == constants.Command.SET_SPEED and not self.drop_speed:
+            self.sync[3] = data[0]
+        self.drop_speed = False
         return None
 
     def commands(self):
